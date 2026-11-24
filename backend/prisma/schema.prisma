@@ -1,0 +1,105 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum EmailStatus {
+  SCHEDULED
+  SENDING
+  SENT
+  FAILED
+}
+
+model User {
+  id              String           @id @default(uuid())
+  googleId        String           @unique
+  email           String           @unique
+  name            String
+  avatarUrl       String?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  senders         Sender[]
+  campaigns       Campaign[]
+  emails          Email[]
+  slackConnection SlackConnection?
+}
+
+model Sender {
+  id          String     @id @default(uuid())
+  userId      String
+  name        String
+  email       String
+  smtpHost    String
+  smtpPort    Int
+  smtpUser    String
+  smtpPassEnc String
+  hourlyLimit Int?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+  user        User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  campaigns   Campaign[]
+
+  @@unique([userId, email])
+}
+
+model Campaign {
+  id             String   @id @default(uuid())
+  userId         String
+  senderId       String
+  subject        String
+  body           String
+  startAt        DateTime
+  delayMs        Int
+  hourlyLimit    Int
+  idempotencyKey String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sender         Sender   @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  emails         Email[]
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, createdAt])
+  @@index([senderId])
+}
+
+model Email {
+  id          String      @id @default(uuid())
+  campaignId  String
+  userId      String
+  recipient   String
+  sequence    Int
+  requestedAt DateTime
+  scheduledAt DateTime
+  status      EmailStatus @default(SCHEDULED)
+  attempts    Int         @default(0)
+  sentAt      DateTime?
+  failedAt    DateTime?
+  error       String?
+  messageId   String?
+  previewUrl  String?
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+  campaign    Campaign    @relation(fields: [campaignId], references: [id], onDelete: Cascade)
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([campaignId, recipient])
+  @@index([userId, status, scheduledAt])
+  @@index([status, scheduledAt])
+  @@index([campaignId, sequence])
+}
+
+model SlackConnection {
+  id            String   @id @default(uuid())
+  userId        String   @unique
+  webhookUrlEnc String
+  channelName   String?
+  teamName      String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
