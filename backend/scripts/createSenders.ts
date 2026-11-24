@@ -1,47 +1,56 @@
 import "dotenv/config";
-import nodemailer from "nodemailer";
+import { z } from "zod";
 import { prisma } from "../src/db/client";
-import { encrypt } from "../src/lib/crypto";
+import { createEtherealSender, getSenderCredentials } from "../src/services/senders";
 
 process.env.ETHEREAL_CACHE = "no";
 
-const names = ["Growth Team", "Founder Desk", "Partnerships", "Customer Success", "Events"];
+const argsSchema = z.object({
+  count: z.coerce.number().int().min(1).max(50).default(2),
+});
 
 async function main(): Promise<void> {
-  const rawCount = process.argv[2] ?? "2";
-  const count = Number(rawCount);
-  if (!Number.isInteger(count) || count < 1 || count > 50) {
-    throw new Error("Sender count must be an integer between 1 and 50");
+  const parsed = argsSchema.safeParse({ count: process.argv[2] ?? 2 });
+  if (!parsed.success) throw new Error("Count must be a whole number between 1 and 50");
+
+  const user = await prisma.user.findFirst({
+    orderBy: { createdAt: "desc" },
+    select: { id: true, email: true },
+  });
+  if (!user) throw new Error("Log in once with Google first");
+
+  const existing = await prisma.sender.findMany({
+    where: { userId: user.id, email: { endsWith: "@ethereal.email" } },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, name: true, email: true },
+  });
+
+  const created = [];
+  const missing = Math.max(0, parsed.data.count - existing.length);
+  for (let index = 0; index < missing; index += 1) {
+    const sender = await createEtherealSender(
+      user.id,
+      `Ethereal Sender ${existing.length + index + 1}`,
+    );
+    created.push(sender);
   }
 
-  const userEmail = process.argv[3];
-  const user = userEmail
-    ? await prisma.user.findUnique({ where: { email: userEmail } })
-    : await prisma.user.findFirst({ orderBy: { createdAt: "asc" } });
-  if (!user) {
-    throw new Error("No user found; log in first or pass a user email as the second argument");
-  }
+  const senders = [...existing, ...created].slice(0, parsed.data.count);
+  console.log(`Ethereal senders for ${user.email}:`);
 
-  for (let index = 0; index < count; index += 1) {
-    const account = await nodemailer.createTestAccount();
-    await prisma.sender.create({
-      data: {
-        userId: user.id,
-        name: names[index % names.length]!,
-        email: account.email,
-        smtpHost: account.smtp.host,
-        smtpPort: account.smtp.port,
-        smtpUser: account.smtp.user,
-        smtpPassEnc: encrypt(account.smtp.pass),
-      },
-    });
-    console.log(`created sender ${account.email} for ${user.email}`);
+  for (const sender of senders) {
+    const credentials = await getSenderCredentials(user.id, sender.id);
+    const createdSender = created.some((item) => item.id === sender.id);
+    console.log(`${createdSender ? "Created" : "Using"} ${sender.name} <${sender.email}>`);
+    console.log(`  Login: ${credentials.user}`);
+    console.log(`  Password: ${credentials.password}`);
+    console.log("  Inbox: https://ethereal.email/login");
   }
 }
 
 main()
   .catch((error: unknown) => {
-    console.error(error instanceof Error ? error.message : String(error));
+    console.error(error instanceof Error ? error.message : "Could not create Ethereal senders");
     process.exitCode = 1;
   })
   .finally(async () => {

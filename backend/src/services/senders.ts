@@ -1,7 +1,8 @@
 import { Prisma } from "@prisma/client";
+import nodemailer, { type TestAccount } from "nodemailer";
 import { z } from "zod";
 import { prisma } from "../db/client";
-import { encrypt } from "../lib/crypto";
+import { decrypt, encrypt } from "../lib/crypto";
 import { ConflictError, NotFoundError } from "../lib/errors";
 
 export const createSenderSchema = z.object({
@@ -16,8 +17,14 @@ export const createSenderSchema = z.object({
 
 export const updateSenderSchema = createSenderSchema.partial();
 
+export const createEtherealSenderSchema = z.object({
+  name: z.string().trim().min(1).max(120).optional(),
+  hourlyLimit: z.coerce.number().int().min(1).max(10000).optional(),
+});
+
 export type CreateSenderInput = z.infer<typeof createSenderSchema>;
 export type UpdateSenderInput = z.infer<typeof updateSenderSchema>;
+export type CreateEtherealSenderInput = z.infer<typeof createEtherealSenderSchema>;
 
 const senderSelect = {
   id: true,
@@ -39,6 +46,17 @@ export type SenderView = {
   hourlyLimit: number | null;
   createdAt: Date;
   updatedAt: Date;
+};
+
+export type EtherealSenderView = {
+  id: string;
+  name: string;
+  email: string;
+};
+
+export type SenderCredentials = {
+  user: string;
+  password: string;
 };
 
 export async function listSenders(userId: string): Promise<SenderView[]> {
@@ -76,6 +94,40 @@ export async function createSender(userId: string, input: CreateSenderInput): Pr
     }
     throw error;
   }
+}
+
+export async function createEtherealSender(
+  userId: string,
+  name?: string,
+  hourlyLimit?: number,
+): Promise<EtherealSenderView> {
+  const input = createEtherealSenderSchema.parse({ name, hourlyLimit });
+  const account: TestAccount = await nodemailer.createTestAccount();
+
+  if (!account.user || !account.pass || !account.smtp.host || !account.smtp.port) {
+    throw new Error("Ethereal did not return complete SMTP credentials");
+  }
+
+  const sender = await createSender(userId, {
+    name: input.name ?? "Ethereal Sender",
+    email: account.user,
+    smtpHost: account.smtp.host,
+    smtpPort: account.smtp.port,
+    smtpUser: account.user,
+    smtpPass: account.pass,
+    hourlyLimit: input.hourlyLimit ?? null,
+  });
+
+  return { id: sender.id, name: sender.name, email: sender.email };
+}
+
+export async function getSenderCredentials(userId: string, id: string): Promise<SenderCredentials> {
+  const sender = await prisma.sender.findFirst({
+    where: { id, userId },
+    select: { smtpUser: true, smtpPassEnc: true },
+  });
+  if (!sender) throw new NotFoundError("Sender not found");
+  return { user: sender.smtpUser, password: decrypt(sender.smtpPassEnc) };
 }
 
 export async function updateSender(userId: string, id: string, input: UpdateSenderInput): Promise<SenderView> {

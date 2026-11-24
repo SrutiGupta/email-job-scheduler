@@ -1,0 +1,14 @@
+{
+  root * /srv
+  encode gzip
+
+  @backend path /api/* /auth/*
+  handle @backend {
+    reverse_proxy {$BACKEND_ORIGIN:backend:4000}
+  }
+
+  handle {
+    try_files {path} /index.html
+    file_server
+  }
+}

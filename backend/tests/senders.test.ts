@@ -37,31 +37,31 @@ describe("sender routes", () => {
     expect(response.body[0].email).toBe(sender.email);
   });
 
-  it("validates and creates a sender", async () => {
-    const create = vi.fn(async (_userId: string, input: { email: string }) => ({
-      ...sender,
-      email: input.email,
-    }));
+  it("validates and creates an Ethereal sender", async () => {
+    const createEthereal = vi.fn(
+      async (_userId: string, name?: string, hourlyLimit?: number) => ({
+        id: sender.id,
+        name: name ?? sender.name,
+        email: "ethereal@example.test",
+        hourlyLimit,
+      }),
+    );
 
-    const response = await request(createApp({ senders: { create } }))
+    const response = await request(createApp({ senders: { createEthereal } }))
       .post("/api/senders")
       .set("Cookie", cookie)
-      .send({
-        name: "Growth Team",
-        email: "GROWTH@EXAMPLE.TEST",
-        smtpHost: "smtp.example.test",
-        smtpPort: 587,
-        smtpUser: "growth",
-        smtpPass: "secret",
-        hourlyLimit: 100,
-      })
+      .send({ name: "Growth Team", hourlyLimit: 100 })
       .expect(201);
 
-    expect(create).toHaveBeenCalledWith(
-      "user-1",
-      expect.objectContaining({ email: "growth@example.test", smtpPort: 587 }),
-    );
-    expect(response.body.email).toBe("growth@example.test");
+    expect(createEthereal).toHaveBeenCalledWith("user-1", "Growth Team", 100);
+    expect(response.body).toEqual({
+      id: sender.id,
+      name: "Growth Team",
+      email: "ethereal@example.test",
+      hourlyLimit: 100,
+    });
+    expect(response.body).not.toHaveProperty("smtpUser");
+    expect(response.body).not.toHaveProperty("smtpPassEnc");
   });
 
   it("rejects invalid sender input", async () => {

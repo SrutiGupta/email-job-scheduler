@@ -7,6 +7,7 @@ export default defineConfig({
     include: ["tests/**/*.test.ts"],
     setupFiles: ["./tests/setup.ts"],
     env: { ...TEST_ENV },
+    fileParallelism: false,
     clearMocks: true,
     restoreMocks: true,
   },

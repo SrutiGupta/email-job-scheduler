@@ -1,8 +1,8 @@
 import { Router } from "express";
 import { currentUserId, requireAuth } from "../auth/requireAuth";
 import {
-  createSender,
-  createSenderSchema,
+  createEtherealSender,
+  createEtherealSenderSchema,
   deleteSender,
   getSender,
   listSenders,
@@ -13,7 +13,7 @@ import {
 export interface SenderDependencies {
   list?: typeof listSenders;
   get?: typeof getSender;
-  create?: typeof createSender;
+  createEthereal?: typeof createEtherealSender;
   update?: typeof updateSender;
   remove?: typeof deleteSender;
 }
@@ -38,10 +38,11 @@ export function createSendersRouter(dependencies: SenderDependencies = {}): Rout
   });
 
   router.post("/", async (req, res) => {
-    const input = createSenderSchema.parse(req.body);
-    const sender = dependencies.create
-      ? await dependencies.create(currentUserId(req), input)
-      : await createSender(currentUserId(req), input);
+    const input = createEtherealSenderSchema.parse(req.body ?? {});
+    const userId = currentUserId(req);
+    const sender = dependencies.createEthereal
+      ? await dependencies.createEthereal(userId, input.name, input.hourlyLimit)
+      : await createEtherealSender(userId, input.name, input.hourlyLimit);
     res.status(201).json(sender);
   });
 

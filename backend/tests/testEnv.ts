@@ -7,6 +7,8 @@ export const TEST_ENV = {
   TRUST_PROXY: "false",
   JWT_SECRET: "test-jwt-secret-that-is-at-least-32-characters",
   ENCRYPTION_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+  GOOGLE_CLIENT_ID: "",
+  GOOGLE_CLIENT_SECRET: "",
   ELASTICSEARCH_URL: "http://localhost:9200",
   ELASTICSEARCH_INDEX: "emails_test",
   WORKER_CONCURRENCY: "2",
