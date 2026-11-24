@@ -8,10 +8,20 @@ import { enqueueEmails } from "../queue/emailQueue";
 export const MAX_RECIPIENTS_PER_REQUEST = 10000;
 const INSERT_CHUNK = 1000;
 
+export const attachmentSchema = z.object({
+  filename: z.string().trim().min(1).max(255),
+  contentType: z.string().trim().min(1).max(100),
+  content: z.string().min(1), // base64 string
+  size: z.number().int().nonnegative().optional(),
+});
+
+export type EmailAttachmentInput = z.infer<typeof attachmentSchema>;
+
 export const scheduleSchema = z.object({
   senderId: z.string().uuid(),
   subject: z.string().trim().min(1).max(300),
   body: z.string().min(1).max(100000),
+  attachments: z.array(attachmentSchema).max(10).optional(),
   recipients: z
     .array(z.string().trim().toLowerCase().email())
     .min(1)
@@ -118,6 +128,7 @@ export async function scheduleCampaign(
           senderId: sender.id,
           subject: input.subject,
           body: input.body,
+          attachments: input.attachments && input.attachments.length > 0 ? (input.attachments as any) : undefined,
           startAt: firstSendAt,
           delayMs,
           hourlyLimit: input.hourlyLimit,

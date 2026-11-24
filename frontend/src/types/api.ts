@@ -60,6 +60,13 @@ export interface ListEmailsParams {
   pageSize?: number;
 }
 
+export interface EmailAttachment {
+  filename: string;
+  contentType: string;
+  content: string; // base64
+  size: number;
+}
+
 export interface ScheduleRequest {
   senderId: string;
   subject: string;
@@ -68,6 +75,7 @@ export interface ScheduleRequest {
   startAt: string;
   delaySeconds: number;
   hourlyLimit: number;
+  attachments?: EmailAttachment[];
 }
 
 export interface ScheduleResponse {

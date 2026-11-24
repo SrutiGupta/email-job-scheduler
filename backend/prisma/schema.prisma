@@ -52,6 +52,7 @@ model Campaign {
   senderId       String
   subject        String
   body           String
+  attachments    Json?
   startAt        DateTime
   delayMs        Int
   hourlyLimit    Int

@@ -11,11 +11,18 @@ export interface MailSender {
   smtpPassEnc: string;
 }
 
+export interface EmailAttachment {
+  filename: string;
+  contentType?: string;
+  content: string; // base64 string
+}
+
 export interface SendableEmail {
   id: string;
   recipient: string;
   subject: string;
   body: string;
+  attachments?: EmailAttachment[];
 }
 
 export interface SendResult {
@@ -59,12 +66,21 @@ export function createMailer(factory: TransportFactory = defaultTransportFactory
   return {
     async send(sender, email) {
       const messageId = `<${email.id}@scheduler.local>`;
+      const nodemailerAttachments = email.attachments?.map((a) => ({
+        filename: a.filename,
+        contentType: a.contentType,
+        content: Buffer.from(a.content, "base64"),
+      }));
+
       const info = await transportFor(sender).sendMail({
         from: { name: sender.name, address: sender.email },
         to: email.recipient,
         subject: email.subject,
         html: email.body,
         messageId,
+        ...(nodemailerAttachments && nodemailerAttachments.length > 0
+          ? { attachments: nodemailerAttachments }
+          : {}),
       });
       return {
         messageId: info.messageId ?? messageId,

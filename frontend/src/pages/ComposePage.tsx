@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { format } from "date-fns";
 import { toast } from "sonner";
+import { AttachmentSection } from "@/components/compose/AttachmentSection";
 import { FormRow } from "@/components/compose/FormRow";
 import { NumberBox } from "@/components/compose/NumberBox";
 import { RecipientField } from "@/components/compose/RecipientField";
@@ -13,7 +14,7 @@ import { useCurrentUser } from "@/hooks/useAuth";
 import { useScheduleEmails, useSenders } from "@/hooks/useEmails";
 import { errorMessage } from "@/lib/api";
 import { validateComposeForm, type ComposeFormValues } from "@/lib/composeValidation";
-import type { ScheduleRequest } from "@/types/api";
+import type { EmailAttachment, ScheduleRequest } from "@/types/api";
 
 type ComposeForm = ComposeFormValues;
 
@@ -25,6 +26,7 @@ const initialForm: ComposeForm = {
   delaySeconds: "",
   hourlyLimit: "",
   sendAt: null,
+  attachments: [],
 };
 
 export function ComposePage() {
@@ -64,6 +66,7 @@ export function ComposePage() {
       startAt: (form.sendAt ?? new Date()).toISOString(),
       delaySeconds: Number(form.delaySeconds || 0),
       hourlyLimit: Number(form.hourlyLimit),
+      attachments: form.attachments?.length ? form.attachments : undefined,
     };
 
     schedule.mutate(body, {
@@ -156,6 +159,11 @@ export function ComposePage() {
         </div>
 
         <RichTextEditor value={form.body} onChange={(v) => set("body", v)} />
+
+        <AttachmentSection
+          attachments={form.attachments ?? []}
+          onChange={(v) => set("attachments", v as EmailAttachment[])}
+        />
       </form>
     </div>
   );

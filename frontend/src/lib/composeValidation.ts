@@ -6,6 +6,8 @@ import {
   MAX_SUBJECT_LENGTH,
 } from "@/lib/scheduleLimits";
 
+import type { EmailAttachment } from "@/types/api";
+
 export interface ComposeFormValues {
   senderId: string;
   recipients: string[];
@@ -14,6 +16,7 @@ export interface ComposeFormValues {
   delaySeconds: string;
   hourlyLimit: string;
   sendAt: Date | null;
+  attachments?: EmailAttachment[];
 }
 
 export function validateComposeForm(form: ComposeFormValues, now = Date.now()): string | null {

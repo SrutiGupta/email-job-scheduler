@@ -164,11 +164,16 @@ export async function processSendEmail(
 
   let result: SendResult;
   try {
+    const campaignAttachments = Array.isArray(email.campaign.attachments)
+      ? (email.campaign.attachments as any[])
+      : undefined;
+
     result = await (dependencies.sendEmail ?? sendEmail)(email.campaign.sender, {
       id: email.id,
       recipient: email.recipient,
       subject: email.campaign.subject,
       body: email.campaign.body,
+      attachments: campaignAttachments,
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
