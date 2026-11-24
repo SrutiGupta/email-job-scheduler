@@ -32,8 +32,10 @@ The API starts on `http://localhost:4000`. Health endpoints:
 - `GET /health/live` - process is running.
 - `GET /health/ready` - Postgres, Redis and Elasticsearch are reachable (503 otherwise).
 
-The Compose Postgres init script also creates `scheduler_test`. Vitest points at that
-database and at Redis database index `1`, so tests never touch development data.
+Compose publishes Postgres on host port `5433` because a local PostgreSQL installation
+often owns `5432`; the container still listens on `5432` internally. The init script
+also creates `scheduler_test`. Vitest points at that database and at Redis database
+index `1`, so tests never touch development data.
 
 ## Scripts
 
