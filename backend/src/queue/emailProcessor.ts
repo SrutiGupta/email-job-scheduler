@@ -13,6 +13,7 @@ import {
   type QuotaRequest,
   type SpacingRequest,
 } from "../lib/rateLimiter";
+import { notifyRateLimit } from "../services/slack";
 import type { SendEmailJobData } from "./emailQueue";
 
 const log = createLogger("worker");
@@ -39,6 +40,7 @@ export interface ProcessorDependencies {
   sendEmail?: typeof sendEmail;
   reserveHourlyQuota?: (request: QuotaRequest) => Promise<number>;
   reserveSpacingSlot?: (request: SpacingRequest) => Promise<number>;
+  notifyRateLimit?: typeof notifyRateLimit;
   now?: () => number;
   onSent?: (email: SentEmailContext, result: SendResult) => Promise<void>;
 }
@@ -117,7 +119,25 @@ export async function processSendEmail(
     });
 
     if (quotaWindow > hourWindowOf(now)) {
-      await deferJob(job, token, { emailId, quotaWindow }, hourWindowStart(quotaWindow) + email.sequence);
+      const scope = email.campaign.hourlyLimit < env.MAX_EMAILS_PER_HOUR_PER_SENDER ? "batch" : "sender";
+      const limitValue = scope === "batch" ? email.campaign.hourlyLimit : env.MAX_EMAILS_PER_HOUR_PER_SENDER;
+      const nextWindowStart = hourWindowStart(quotaWindow);
+
+      try {
+        await (dependencies.notifyRateLimit ?? notifyRateLimit)(
+          email.userId,
+          { id: email.campaign.senderId, email: email.campaign.sender.email },
+          { scope, value: limitValue },
+          nextWindowStart,
+        );
+      } catch (notifyErr) {
+        log.warn("rate limit slack notification failed", {
+          emailId,
+          error: notifyErr instanceof Error ? notifyErr.message : String(notifyErr),
+        });
+      }
+
+      await deferJob(job, token, { emailId, quotaWindow }, nextWindowStart + email.sequence);
     }
   }
 

@@ -2,7 +2,12 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { prisma } from "../src/db/client";
 import type { SentEmailContext } from "../src/queue/emailProcessor";
-import { connectSlackUser, getSlackConnection, notifyUserOfSentEmail } from "../src/services/slack";
+import {
+  connectSlackUser,
+  getSlackConnection,
+  notifyRateLimit,
+  notifyUserOfSentEmail,
+} from "../src/services/slack";
 
 const userId = randomUUID();
 const webhookUrl = "https://hooks.slack.com/services/T000/B000/XXXX";
@@ -73,6 +78,44 @@ describe("slack service", () => {
     await prisma.slackConnection.update({ where: { userId }, data: { disabledAt: new Date() } });
     const fetchFn = vi.fn(async () => new Response("ok", { status: 200 }));
     await notifyUserOfSentEmail(userId, email, { fetchFn: fetchFn as unknown as typeof fetch });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it("notifies Slack on rate limit hit with pending count from Prisma", async () => {
+    await prisma.slackConnection.update({ where: { userId }, data: { disabledAt: null } });
+    const fetchFn = vi.fn(async () => new Response("ok", { status: 200 }));
+    const mockRedis = {
+      set: vi.fn(async () => "OK"),
+      del: vi.fn(async () => 1),
+    };
+
+    await notifyRateLimit(
+      userId,
+      { id: "sender-1", email: "sender1@example.com" },
+      { scope: "batch", value: 5 },
+      Date.now() + 3600000,
+      { fetchFn: fetchFn as unknown as typeof fetch, redisClient: mockRedis as any },
+    );
+
+    expect(fetchFn).toHaveBeenCalledWith(
+      webhookUrl,
+      expect.objectContaining({
+        method: "POST",
+        body: expect.stringContaining("Rate Limit Alert"),
+      }),
+    );
+  });
+
+  it("does not notify when user is not connected to Slack", async () => {
+    const nonConnectedUserId = randomUUID();
+    const fetchFn = vi.fn(async () => new Response("ok", { status: 200 }));
+    await notifyRateLimit(
+      nonConnectedUserId,
+      { id: "sender-2", email: "sender2@example.com" },
+      { scope: "sender", value: 200 },
+      Date.now() + 3600000,
+      { fetchFn: fetchFn as unknown as typeof fetch },
+    );
     expect(fetchFn).not.toHaveBeenCalled();
   });
 });

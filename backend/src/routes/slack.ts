@@ -1,28 +1,27 @@
-import { randomBytes } from "node:crypto";
 import rateLimit from "express-rate-limit";
 import { Router } from "express";
 import { z } from "zod";
 import { currentUserId, requireAuth } from "../auth/requireAuth";
-import { env, isProd } from "../config/env";
-import { UnauthorizedError, ValidationError } from "../lib/errors";
+import { signToken, verifyToken } from "../auth/token";
+import { env } from "../config/env";
+import { createLogger } from "../lib/logger";
 import {
-  connectSlackUser,
-  disconnectSlackUser,
+  deleteSlackConnection,
   exchangeSlackCode,
   getSlackConnection,
+  saveSlackConnection,
   slackAuthorizationUrl,
   slackConfigured,
   type SlackConnectionView,
   type SlackProfile,
 } from "../services/slack";
 
-const STATE_COOKIE = "slack_oauth_state";
-const STATE_MAX_AGE_MS = 10 * 60 * 1000;
+const log = createLogger("slack-routes");
 
 export interface SlackRouteDependencies {
   authorizationUrl?: (state: string) => string;
   exchangeCode?: (code: string) => Promise<SlackProfile>;
-  connect?: (userId: string, profile: SlackProfile) => Promise<SlackConnectionView>;
+  connect?: (userId: string, teamName: string | null, channel: string | null, webhookUrl: string) => Promise<SlackConnectionView>;
   getConnection?: (userId: string) => Promise<SlackConnectionView | null>;
   disconnect?: (userId: string) => Promise<void>;
 }
@@ -44,59 +43,112 @@ export function createSlackRouter(dependencies: SlackRouteDependencies = {}): Ro
     }),
   );
 
-  router.get("/auth/slack", requireAuth, (_req, res) => {
+  // 1. API endpoint to get Slack OAuth URL with signed state (JWT containing userId, valid 10m)
+  router.get("/api/slack/connect", requireAuth, (req, res) => {
     if (!dependencies.authorizationUrl && !slackConfigured()) {
       res.status(503).json({ error: "Slack OAuth is not configured on the server" });
       return;
     }
 
-    const state = randomBytes(32).toString("base64url");
-    res.cookie(STATE_COOKIE, state, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: isProd,
-      maxAge: STATE_MAX_AGE_MS,
-      path: "/",
-      signed: true,
-    });
-    res.redirect(
-      dependencies.authorizationUrl ? dependencies.authorizationUrl(state) : slackAuthorizationUrl(state),
-    );
+    const state = signToken(currentUserId(req), Date.now(), 10 * 60 * 1000);
+    const url = dependencies.authorizationUrl
+      ? dependencies.authorizationUrl(state)
+      : slackAuthorizationUrl(state);
+
+    res.json({ url });
   });
 
-  router.get("/auth/slack/callback", requireAuth, async (req, res) => {
-    const parsed = callbackQuerySchema.safeParse(req.query);
-    if (!parsed.success) {
-      throw new ValidationError("Invalid Slack OAuth callback");
-    }
-
-    const expectedState = req.signedCookies?.[STATE_COOKIE];
-    res.clearCookie(STATE_COOKIE, { path: "/" });
-    if (typeof expectedState !== "string" || expectedState !== parsed.data.state) {
-      throw new UnauthorizedError("Invalid Slack OAuth state");
-    }
-    if (!dependencies.exchangeCode && !slackConfigured()) {
+  // 2. Direct browser navigation endpoint
+  router.get("/auth/slack", requireAuth, (req, res) => {
+    if (!dependencies.authorizationUrl && !slackConfigured()) {
       res.status(503).json({ error: "Slack OAuth is not configured on the server" });
       return;
     }
 
-    const profile = dependencies.exchangeCode
-      ? await dependencies.exchangeCode(parsed.data.code)
-      : await exchangeSlackCode(parsed.data.code);
-    await (dependencies.connect ?? connectSlackUser)(currentUserId(req), profile);
-    res.redirect(env.FRONTEND_URL);
+    const state = signToken(currentUserId(req), Date.now(), 10 * 60 * 1000);
+    const url = dependencies.authorizationUrl
+      ? dependencies.authorizationUrl(state)
+      : slackAuthorizationUrl(state);
+
+    res.redirect(url);
   });
 
-  router.get("/api/slack", requireAuth, async (req, res) => {
+  // 3. OAuth callback handler (handles both /slack/callback and /auth/slack/callback)
+  const handleCallback = async (req: any, res: any) => {
+    try {
+      const parsed = callbackQuerySchema.safeParse(req.query);
+      if (!parsed.success) {
+        log.warn("invalid slack callback params", { query: req.query });
+        res.redirect(`${env.FRONTEND_URL}/scheduled?slack=error`);
+        return;
+      }
+
+      const userId = verifyToken(parsed.data.state);
+      if (!userId) {
+        log.warn("slack callback state verification failed (expired or invalid)");
+        res.redirect(`${env.FRONTEND_URL}/scheduled?slack=error`);
+        return;
+      }
+
+      if (!dependencies.exchangeCode && !slackConfigured()) {
+        res.redirect(`${env.FRONTEND_URL}/scheduled?slack=not_configured`);
+        return;
+      }
+
+      const profile = dependencies.exchangeCode
+        ? await dependencies.exchangeCode(parsed.data.code)
+        : await exchangeSlackCode(parsed.data.code);
+
+      if (dependencies.connect) {
+        await dependencies.connect(userId, profile.teamName, profile.channelName, profile.webhookUrl);
+      } else {
+        await saveSlackConnection(userId, profile.teamName, profile.channelName, profile.webhookUrl);
+      }
+
+      log.info("slack connected successfully", { userId, team: profile.teamName, channel: profile.channelName });
+      res.redirect(`${env.FRONTEND_URL}/scheduled?slack=connected`);
+    } catch (err) {
+      log.warn("slack oauth callback failed", { error: err instanceof Error ? err.message : String(err) });
+      res.redirect(`${env.FRONTEND_URL}/scheduled?slack=error`);
+    }
+  };
+
+  router.get("/slack/callback", handleCallback);
+  router.get("/auth/slack/callback", handleCallback);
+
+  // 4. Status check endpoints (supports /api/slack/status and /api/slack)
+  const handleStatus = async (req: any, res: any) => {
     const connection = dependencies.getConnection
       ? await dependencies.getConnection(currentUserId(req))
       : await getSlackConnection(currentUserId(req));
-    res.json(connection);
-  });
 
+    if (connection && !connection.disabledAt) {
+      res.json({
+        connected: true,
+        team: connection.teamName,
+        channel: connection.channelName,
+        connectedAt: connection.connectedAt,
+      });
+    } else {
+      res.json({
+        connected: false,
+        team: null,
+        channel: null,
+      });
+    }
+  };
+
+  router.get("/api/slack/status", requireAuth, handleStatus);
+  router.get("/api/slack", requireAuth, handleStatus);
+
+  // 5. Disconnect endpoint
   router.delete("/api/slack", requireAuth, async (req, res) => {
-    await (dependencies.disconnect ?? disconnectSlackUser)(currentUserId(req));
-    res.status(204).end();
+    if (dependencies.disconnect) {
+      await dependencies.disconnect(currentUserId(req));
+    } else {
+      await deleteSlackConnection(currentUserId(req));
+    }
+    res.json({ ok: true });
   });
 
   return router;

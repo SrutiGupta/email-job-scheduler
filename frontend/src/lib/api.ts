@@ -53,6 +53,13 @@ function toQuery(params: object): string {
   return s ? `?${s}` : "";
 }
 
+export interface SlackStatus {
+  connected: boolean;
+  team: string | null;
+  channel: string | null;
+  connectedAt?: string;
+}
+
 export const api = {
   me: () => request<User>("/auth/me"),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
@@ -67,6 +74,9 @@ export const api = {
       body: JSON.stringify(body),
       ...(idempotencyKey ? { headers: { "Idempotency-Key": idempotencyKey } } : {}),
     }),
+  slackStatus: () => request<SlackStatus>("/api/slack/status"),
+  connectSlack: () => request<{ url: string }>("/api/slack/connect"),
+  disconnectSlack: () => request<{ ok: boolean }>("/api/slack", { method: "DELETE" }),
 };
 
 export const GOOGLE_LOGIN_URL = "/auth/google";

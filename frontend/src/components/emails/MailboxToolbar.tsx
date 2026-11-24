@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Check, Funnel, RotateCw, Search } from "lucide-react";
 import { IconButton } from "@/components/ui/IconButton";
 import { Popover } from "@/components/ui/Popover";
+import { SlackConnect } from "@/components/layout/SlackConnect";
 import { cn } from "@/lib/cn";
 import type { EmailStatus } from "@/types/api";
 
@@ -73,6 +74,8 @@ export function MailboxToolbar({
       <IconButton label="Refresh" onClick={onRefresh}>
         <RotateCw className={cn("size-4", refreshing && "animate-spin")} />
       </IconButton>
+
+      <SlackConnect />
     </div>
   );
 }

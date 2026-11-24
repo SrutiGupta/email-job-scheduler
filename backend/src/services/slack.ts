@@ -2,6 +2,8 @@ import { decrypt, encrypt } from "../lib/crypto";
 import { createLogger } from "../lib/logger";
 import { env } from "../config/env";
 import { prisma } from "../db/client";
+import { redis } from "../lib/redis";
+import { hourWindowOf } from "../lib/rateLimiter";
 import { UnauthorizedError } from "../lib/errors";
 import type { SentEmailContext } from "../queue/emailProcessor";
 
@@ -20,12 +22,14 @@ export interface SlackConnectionView {
   id: string;
   channelName: string | null;
   teamName: string | null;
+  webhookUrl?: string;
   connectedAt: Date;
   disabledAt: Date | null;
 }
 
 export interface SlackDependencies {
   client?: typeof prisma;
+  redisClient?: typeof redis;
   fetchFn?: typeof fetch;
 }
 
@@ -41,6 +45,8 @@ export function slackAuthorizationUrl(state: string): string {
   url.searchParams.set("state", state);
   return url.toString();
 }
+
+export const slackAuthorizeUrl = slackAuthorizationUrl;
 
 export async function exchangeSlackCode(code: string, fetchFn: typeof fetch = fetch): Promise<SlackProfile> {
   if (!slackConfigured()) {
@@ -79,9 +85,12 @@ export async function exchangeSlackCode(code: string, fetchFn: typeof fetch = fe
   };
 }
 
-export async function connectSlackUser(
+/** Save or update a Slack connection using Prisma ORM */
+export async function saveSlackConnection(
   userId: string,
-  profile: SlackProfile,
+  teamName: string | null,
+  channel: string | null,
+  webhookUrl: string,
   dependencies: SlackDependencies = {},
 ): Promise<SlackConnectionView> {
   const client = dependencies.client ?? prisma;
@@ -89,14 +98,14 @@ export async function connectSlackUser(
     where: { userId },
     create: {
       userId,
-      webhookUrlEnc: encrypt(profile.webhookUrl),
-      channelName: profile.channelName,
-      teamName: profile.teamName,
+      webhookUrlEnc: encrypt(webhookUrl),
+      channelName: channel,
+      teamName,
     },
     update: {
-      webhookUrlEnc: encrypt(profile.webhookUrl),
-      channelName: profile.channelName,
-      teamName: profile.teamName,
+      webhookUrlEnc: encrypt(webhookUrl),
+      channelName: channel,
+      teamName,
       disabledAt: null,
     },
   });
@@ -110,6 +119,13 @@ export async function connectSlackUser(
   };
 }
 
+export const connectSlackUser = (
+  userId: string,
+  profile: SlackProfile,
+  dependencies: SlackDependencies = {},
+) => saveSlackConnection(userId, profile.teamName, profile.channelName, profile.webhookUrl, dependencies);
+
+/** Retrieve a user's Slack connection using Prisma ORM */
 export async function getSlackConnection(
   userId: string,
   dependencies: SlackDependencies = {},
@@ -117,19 +133,34 @@ export async function getSlackConnection(
   const client = dependencies.client ?? prisma;
   const connection = await client.slackConnection.findUnique({ where: { userId } });
   if (!connection) return null;
+
+  let webhookUrl: string | undefined;
+  try {
+    webhookUrl = decrypt(connection.webhookUrlEnc);
+  } catch {
+    // If decryption fails, do not expose
+  }
+
   return {
     id: connection.id,
     channelName: connection.channelName,
     teamName: connection.teamName,
+    webhookUrl,
     connectedAt: connection.createdAt,
     disabledAt: connection.disabledAt,
   };
 }
 
-export async function disconnectSlackUser(userId: string, dependencies: SlackDependencies = {}): Promise<void> {
+/** Disconnect a user's Slack connection using Prisma ORM */
+export async function deleteSlackConnection(
+  userId: string,
+  dependencies: SlackDependencies = {},
+): Promise<void> {
   const client = dependencies.client ?? prisma;
   await client.slackConnection.deleteMany({ where: { userId } });
 }
+
+export const disconnectSlackUser = deleteSlackConnection;
 
 function isDisabledResponse(status: number, body: string): boolean {
   if (status === 404 || status === 410) return true;
@@ -138,6 +169,79 @@ function isDisabledResponse(status: number, body: string): boolean {
   );
 }
 
+/**
+ * Send a live Rate Limit notification to Slack when an hourly cap is reached.
+ * Deduplicates per user+sender per hour window in Redis to prevent spamming.
+ * Uses 100% Prisma ORM for database queries and updates.
+ */
+export async function notifyRateLimit(
+  userId: string,
+  sender: { id: string; email: string },
+  limit: { scope: "sender" | "batch"; value: number },
+  nextWindowStart: number,
+  dependencies: SlackDependencies = {},
+): Promise<void> {
+  const client = dependencies.client ?? prisma;
+  const redisCli = dependencies.redisClient ?? redis;
+  const key = `slack:notified:${userId}:${sender.id}:${hourWindowOf(Date.now())}`;
+  let claimed = false;
+
+  try {
+    const connection = await client.slackConnection.findUnique({ where: { userId } });
+    if (!connection || connection.disabledAt) {
+      // Disconnected or disabled: silent pass, never crash
+      return;
+    }
+
+    // Deduplicate in Redis for this hour window (3600s TTL)
+    const setOk = await redisCli.set(key, "1", "EX", 3600, "NX");
+    if (!setOk) return;
+    claimed = true;
+
+    // Prisma query for pending emails for this sender
+    const pending = await client.email.count({
+      where: {
+        userId,
+        campaign: { senderId: sender.id },
+        status: { in: ["SCHEDULED", "SENDING"] },
+      },
+    });
+
+    const label = limit.scope === "sender" ? "sender cap" : "batch limit";
+    const text = `⚠️ *Rate Limit Alert*: Sender \`${sender.email}\` hit the ${label} of *${limit.value} emails/hour*. *${pending}* emails for this sender are currently pending. Next sending window starts at \`${new Date(nextWindowStart).toISOString()}\`.`;
+
+    const webhookUrl = decrypt(connection.webhookUrlEnc);
+    const response = await (dependencies.fetchFn ?? fetch)(webhookUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+      signal: AbortSignal.timeout(5000),
+    });
+
+    const body = await response.text();
+    if (!response.ok || isDisabledResponse(response.status, body)) {
+      if (isDisabledResponse(response.status, body)) {
+        await client.slackConnection.updateMany({
+          where: { id: connection.id, disabledAt: null },
+          data: { disabledAt: new Date() },
+        });
+        log.warn("slack webhook disabled due to error response", { status: response.status, body });
+      } else {
+        throw new Error(`Slack webhook responded ${response.status}: ${body}`);
+      }
+    }
+  } catch (err) {
+    if (claimed) {
+      await redisCli.del(key).catch(() => {});
+    }
+    log.warn("slack rate-limit notification failed", {
+      err: err instanceof Error ? err.message : String(err),
+      userId,
+    });
+  }
+}
+
+/** Keep for backwards compatibility / optional notifications */
 export async function notifyUserOfSentEmail(
   userId: string,
   email: SentEmailContext,

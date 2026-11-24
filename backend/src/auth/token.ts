@@ -21,11 +21,11 @@ function sign(payload: string): Buffer {
   return createHmac("sha256", env.JWT_SECRET).update(payload).digest();
 }
 
-export function signToken(userId: string, now: number = Date.now()): string {
+export function signToken(userId: string, now: number = Date.now(), maxAgeMs: number = MAX_AGE_MS): string {
   const payload: SessionPayload = {
     sub: userId,
     iat: now,
-    exp: now + MAX_AGE_MS,
+    exp: now + maxAgeMs,
     ver: TOKEN_VERSION,
   };
   const encoded = toBase64Url(JSON.stringify(payload));
