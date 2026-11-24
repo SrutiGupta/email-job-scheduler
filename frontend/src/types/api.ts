@@ -32,6 +32,8 @@ export interface EmailDetail extends Omit<EmailSummary, "preview"> {
   body: string;
   previewUrl: string | null;
   attempts: number;
+  attachments: EmailAttachment[];
+  messageId: string | null;
 }
 
 export interface Paginated<T> {

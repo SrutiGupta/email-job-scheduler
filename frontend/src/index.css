@@ -56,6 +56,54 @@ body {
   color: var(--color-brand);
   text-decoration: underline;
 }
+.prose-email strong,
+.prose-email b {
+  font-weight: 600;
+}
+.prose-email em,
+.prose-email i {
+  font-style: italic;
+}
+.prose-email u {
+  text-decoration: underline;
+}
+.prose-email s {
+  text-decoration: line-through;
+}
+.prose-email code {
+  font-family: ui-monospace, monospace;
+  font-size: 0.85em;
+  background: #f1f5f9;
+  border-radius: 3px;
+  padding: 0.1em 0.35em;
+}
+.prose-email pre {
+  background: #f1f5f9;
+  border-radius: 6px;
+  padding: 0.75rem 1rem;
+  margin: 0 0 0.75rem;
+  overflow-x: auto;
+  font-family: ui-monospace, monospace;
+  font-size: 0.85em;
+}
+.prose-email h1 {
+  font-size: 1.5rem;
+  font-weight: 700;
+  margin: 0 0 0.75rem;
+}
+.prose-email h3 {
+  font-size: 1.1rem;
+  font-weight: 600;
+  margin: 0 0 0.75rem;
+}
+.prose-email img {
+  max-width: 100%;
+  border-radius: 6px;
+}
+/* last child no bottom margin */
+.prose-email > *:last-child {
+  margin-bottom: 0;
+}
 
 .tiptap:focus {
   outline: none;
