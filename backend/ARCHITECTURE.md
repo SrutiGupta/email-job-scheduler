@@ -38,9 +38,10 @@ The scheduler is deliberately driven by BullMQ delayed jobs, not a cron process.
 ### Processes
 
 - **API** (`src/index.ts`): validates input, owns Postgres writes, enqueues jobs, serves
-  health and (later) auth/campaign/search/Bull Board routes.
-- **Worker** (`src/worker.ts`, step 2): claims Email rows, enforces limits, sends mail,
-  writes SENT/FAILED. Multiple workers may run against the same Redis/Postgres.
+  auth, sender, campaign, query, search, Slack, health and Bull Board routes.
+- **Worker** (`src/worker.ts`): claims Email rows, enforces limits, sends mail, writes
+  SENT/FAILED, then indexes the message in Elasticsearch and posts a Slack notification.
+  Multiple workers may run against the same Redis/Postgres.
 - No cron, no repeatable jobs. Timing comes only from BullMQ `delay` values.
 
 ### Data model
@@ -71,9 +72,10 @@ The scheduler is deliberately driven by BullMQ delayed jobs, not a cron process.
 - Docker Compose provides Postgres 16, Redis 7 and single-node Elasticsearch 8 for local
   development only. Elasticsearch security must be enabled outside local dev.
 
-## Step 1 scope
+## Final scope
 
-This step delivers architecture, project setup, infrastructure, env validation, the
-Prisma schema/migration, and the foundation modules (logger, Redis, crypto, errors,
-health, app bootstrap, graceful shutdown, tests). Scheduling, the worker, OAuth, Slack,
-Elasticsearch indexing/search and Bull Board are step 2.
+The backend now delivers architecture, project setup, infrastructure, env validation,
+Prisma schema/migrations, foundation modules, Google OAuth, encrypted sender CRUD,
+campaign scheduling, delayed BullMQ jobs, the atomic Redis limiter, the worker with
+restart reconciliation, Slack OAuth/notifications, Elasticsearch indexing/search,
+authenticated read APIs, Bull Board, load testing and a full Vitest suite.

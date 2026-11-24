@@ -1,9 +1,8 @@
 # Email Job Scheduler - Backend
 
-Backend for the ReachInbox email job scheduler. Step 1 covers architecture, project
-setup, infrastructure, environment validation, the database schema and the foundation
-modules. Scheduling, the worker, OAuth, Slack, Elasticsearch search and Bull Board are
-implemented in step 2.
+Backend for the ReachInbox email job scheduler. It includes Google OAuth, encrypted
+sender management, delayed scheduling, a rate-limited worker, Slack notifications,
+Elasticsearch search, read APIs and Bull Board.
 
 See [ARCHITECTURE.md](./ARCHITECTURE.md) for the design and the changes made to the
 reference implementation.
@@ -23,8 +22,15 @@ cd backend
 cp .env.example .env
 # fill JWT_SECRET, ENCRYPTION_KEY, GOOGLE_*, SLACK_*, BULL_BOARD_*
 npm install
-npm run db:migrate
+npm run db:deploy
+npm run senders:create
 npm run dev
+```
+
+Run the worker in a second terminal:
+
+```bash
+npm run dev:worker
 ```
 
 The API starts on `http://localhost:4000`. Health endpoints:
@@ -42,15 +48,28 @@ index `1`, so tests never touch development data.
 | Script | Purpose |
 |---|---|
 | `npm run dev` | API with tsx watch |
-| `npm run dev:worker` | Worker with tsx watch (entry added in step 2) |
+| `npm run dev:worker` | Worker with tsx watch |
 | `npm run build` | Compile to `dist/` |
 | `npm start` | Run the compiled API |
-| `npm run start:worker` | Run the compiled worker (entry added in step 2) |
+| `npm run start:worker` | Run the compiled worker |
 | `npm run typecheck` | TypeScript, no emit |
 | `npm test` | Vitest suite |
 | `npm run db:migrate` | Create/apply a development migration |
 | `npm run db:deploy` | Apply committed migrations |
 | `npm run db:generate` | Regenerate the Prisma client |
+| `npm run senders:create` | Create Ethereal senders for the first user |
+| `npm run load-test -- 1000 20 0` | Schedule a 1000-email campaign for the first sender |
+
+## API
+
+- `GET /auth/google`, `/auth/google/callback`, `/auth/me`, `POST /auth/logout`
+- `GET /auth/slack`, `/auth/slack/callback`, `GET/DELETE /api/slack`
+- `GET/POST /api/senders`, `GET/PATCH/DELETE /api/senders/:id`
+- `POST /api/emails/schedule` with optional `Idempotency-Key`
+- `GET /api/emails/scheduled`, `/api/emails/sent`, `/api/emails/counts`, `/api/emails/:id`
+- `GET /api/search?q=...` searches sent emails in Elasticsearch
+- `GET /health/live`, `GET /health/ready`
+- `/admin/queues` serves Bull Board behind basic auth
 
 ## Credentials
 
@@ -89,7 +108,7 @@ tunnel restarts, so update both places together.
 
 ### Ethereal SMTP
 
-There is no signup. In step 2 a helper script calls
+There is no signup. The `senders:create` script calls
 `nodemailer.createTestAccount()` for each sender; Ethereal returns a throwaway SMTP
 host, port, user and password. The password is encrypted with `ENCRYPTION_KEY` before it
 is stored in Postgres. Sent messages can be viewed through the Ethereal preview URL
