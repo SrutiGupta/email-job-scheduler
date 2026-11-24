@@ -4,16 +4,22 @@ import express, { type Express } from "express";
 import helmet from "helmet";
 import { env } from "./config/env";
 import { errorHandler, notFoundHandler } from "./lib/errors";
+import { createAdminRouter, type AdminDependencies } from "./routes/admin";
 import { createAuthRouter, type AuthDependencies } from "./routes/auth";
 import { createCampaignsRouter, type CampaignDependencies } from "./routes/campaigns";
 import { createHealthRouter, type HealthChecks } from "./routes/health";
+import { createSearchRouter, type SearchDependencies } from "./routes/search";
 import { createSendersRouter, type SenderDependencies } from "./routes/senders";
+import { createSlackRouter, type SlackRouteDependencies } from "./routes/slack";
 
 export interface AppOptions {
   healthChecks?: HealthChecks;
   auth?: AuthDependencies;
   senders?: SenderDependencies;
   campaigns?: CampaignDependencies;
+  slack?: SlackRouteDependencies;
+  search?: SearchDependencies;
+  admin?: AdminDependencies;
 }
 
 export function createApp(options: AppOptions = {}): Express {
@@ -30,6 +36,9 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/health", createHealthRouter(options.healthChecks));
   app.use("/api/senders", createSendersRouter(options.senders));
   app.use("/api/emails", createCampaignsRouter(options.campaigns));
+  app.use(createSlackRouter(options.slack));
+  app.use("/api/search", createSearchRouter(options.search));
+  app.use("/admin/queues", createAdminRouter(options.admin));
 
   app.use(notFoundHandler);
   app.use(errorHandler);

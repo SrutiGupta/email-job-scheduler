@@ -7,6 +7,8 @@ import { closeTransports } from "./mail/mailer";
 import { EMAIL_QUEUE_NAME, emailQueue, SEND_JOB_NAME, type SendEmailJobData } from "./queue/emailQueue";
 import { processSendEmail } from "./queue/emailProcessor";
 import { reconcileScheduledEmails } from "./queue/reconcile";
+import { indexSentEmail } from "./services/emailSearch";
+import { notifyUserOfSentEmail } from "./services/slack";
 
 const log = createLogger("worker");
 
@@ -15,7 +17,19 @@ async function main(): Promise<void> {
 
   const worker = new Worker<SendEmailJobData, unknown, typeof SEND_JOB_NAME>(
     EMAIL_QUEUE_NAME,
-    (job, token) => processSendEmail(job, {}, token),
+    (job, token) =>
+      processSendEmail(
+        job,
+        {
+          async onSent(email, result) {
+            await Promise.allSettled([
+              indexSentEmail(email, result),
+              notifyUserOfSentEmail(email.userId, email),
+            ]);
+          },
+        },
+        token,
+      ),
     {
       connection: bullRedisConnection() as unknown as ConnectionOptions,
       concurrency: env.WORKER_CONCURRENCY,

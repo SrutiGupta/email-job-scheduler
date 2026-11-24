@@ -30,6 +30,8 @@ export interface SentEmailContext {
   subject: string;
   body: string;
   sentAt: Date;
+  messageId: string | null;
+  previewUrl: string | null;
 }
 
 export interface ProcessorDependencies {
@@ -198,6 +200,8 @@ export async function processSendEmail(
           subject: email.campaign.subject,
           body: email.campaign.body,
           sentAt,
+          messageId: result.messageId,
+          previewUrl: result.previewUrl,
         },
         result,
       );
