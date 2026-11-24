@@ -67,7 +67,7 @@ services:
       test:
         [
           "CMD-SHELL",
-          "curl -fsS http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s || exit 1",
+          "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s' || exit 1",
         ]
       interval: 10s
       timeout: 10s
