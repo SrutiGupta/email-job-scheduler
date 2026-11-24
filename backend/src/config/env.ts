@@ -9,10 +9,18 @@ const optionalNonEmptyString = z.preprocess(emptyToUndefined, z.string().min(1).
 const urlWithDefault = (defaultValue: string) =>
   z.preprocess(emptyToUndefined, z.string().url().default(defaultValue));
 
-const booleanWithDefault = (defaultValue: "true" | "false") =>
-  z
-    .preprocess(emptyToUndefined, z.enum(["true", "false"]).default(defaultValue))
-    .transform((value) => value === "true");
+const trustProxy = z
+  .preprocess(
+    emptyToUndefined,
+    z
+      .union([z.enum(["true", "false"]), z.coerce.number().int().min(0)])
+      .default("false"),
+  )
+  .transform((value) => {
+    if (value === "true") return true;
+    if (value === "false") return false;
+    return value as number; // numeric hop count e.g. 1
+  });
 
 const requiredString = (message: string) =>
   z.preprocess((value) => (typeof value === "string" ? value : ""), z.string().min(1, message));
@@ -41,7 +49,7 @@ export const envSchema = z
     DATABASE_URL: requiredString("DATABASE_URL is required"),
     REDIS_URL: urlWithDefault("redis://localhost:6379"),
     FRONTEND_URL: urlWithDefault("http://localhost:5173"),
-    TRUST_PROXY: booleanWithDefault("false"),
+    TRUST_PROXY: trustProxy,
 
     GOOGLE_CLIENT_ID: optionalNonEmptyString,
     GOOGLE_CLIENT_SECRET: optionalNonEmptyString,
