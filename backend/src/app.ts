@@ -5,6 +5,7 @@ import helmet from "helmet";
 import { env } from "./config/env";
 import { errorHandler, notFoundHandler } from "./lib/errors";
 import { createAuthRouter, type AuthDependencies } from "./routes/auth";
+import { createCampaignsRouter, type CampaignDependencies } from "./routes/campaigns";
 import { createHealthRouter, type HealthChecks } from "./routes/health";
 import { createSendersRouter, type SenderDependencies } from "./routes/senders";
 
@@ -12,6 +13,7 @@ export interface AppOptions {
   healthChecks?: HealthChecks;
   auth?: AuthDependencies;
   senders?: SenderDependencies;
+  campaigns?: CampaignDependencies;
 }
 
 export function createApp(options: AppOptions = {}): Express {
@@ -27,6 +29,7 @@ export function createApp(options: AppOptions = {}): Express {
   app.use("/auth", createAuthRouter(options.auth));
   app.use("/health", createHealthRouter(options.healthChecks));
   app.use("/api/senders", createSendersRouter(options.senders));
+  app.use("/api/emails", createCampaignsRouter(options.campaigns));
 
   app.use(notFoundHandler);
   app.use(errorHandler);
