@@ -6,7 +6,7 @@ import { z } from "zod";
 import { env, isProd } from "../config/env";
 import { prisma } from "../db/client";
 import { currentUserId, requireAuth } from "../auth/requireAuth";
-import { AUTH_COOKIE, authCookieOptions, clearAuthCookieOptions, signToken } from "../auth/token";
+import { AUTH_COOKIE, authCookieOptions, clearAuthCookieOptions, signToken, verifyToken } from "../auth/token";
 import { UnauthorizedError, ValidationError } from "../lib/errors";
 import { ensureUserSender } from "../services/senders";
 
@@ -169,7 +169,7 @@ export function createAuthRouter(dependencies: AuthDependencies = {}): Router {
       return;
     }
 
-    const state = randomBytes(32).toString("base64url");
+    const state = signToken("oauth_google", Date.now(), STATE_MAX_AGE_MS);
     res.cookie(STATE_COOKIE, state, {
       httpOnly: true,
       sameSite: "lax",
@@ -191,7 +191,11 @@ export function createAuthRouter(dependencies: AuthDependencies = {}): Router {
 
     const expectedState = req.signedCookies?.[STATE_COOKIE];
     res.clearCookie(STATE_COOKIE, { path: "/" });
-    if (typeof expectedState !== "string" || expectedState !== parsed.data.state) {
+
+    const isValidToken = verifyToken(parsed.data.state) === "oauth_google";
+    const isValidCookie = typeof expectedState === "string" && expectedState === parsed.data.state;
+
+    if (!isValidToken && !isValidCookie) {
       throw new UnauthorizedError("Invalid OAuth state");
     }
     if (!dependencies.exchangeCode && !googleConfigured()) {
