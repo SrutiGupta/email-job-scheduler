@@ -4,10 +4,12 @@ import express, { type Express } from "express";
 import helmet from "helmet";
 import { env } from "./config/env";
 import { errorHandler, notFoundHandler } from "./lib/errors";
+import { createAuthRouter, type AuthDependencies } from "./routes/auth";
 import { createHealthRouter, type HealthChecks } from "./routes/health";
 
 export interface AppOptions {
   healthChecks?: HealthChecks;
+  auth?: AuthDependencies;
 }
 
 export function createApp(options: AppOptions = {}): Express {
@@ -18,8 +20,9 @@ export function createApp(options: AppOptions = {}): Express {
   app.use(helmet());
   app.use(cors({ origin: env.FRONTEND_URL, credentials: true }));
   app.use(express.json({ limit: "1mb" }));
-  app.use(cookieParser());
+  app.use(cookieParser(env.JWT_SECRET));
 
+  app.use("/auth", createAuthRouter(options.auth));
   app.use("/health", createHealthRouter(options.healthChecks));
 
   app.use(notFoundHandler);
