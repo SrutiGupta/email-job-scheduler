@@ -4,6 +4,7 @@ import { prisma } from "./db/client";
 import { elasticsearch } from "./lib/elasticsearch";
 import { createLogger } from "./lib/logger";
 import { redis } from "./lib/redis";
+import { emailQueue } from "./queue/emailQueue";
 
 const log = createLogger("api");
 const server = createApp().listen(env.PORT, () => {
@@ -18,7 +19,12 @@ async function shutdown(signal: string): Promise<void> {
   log.info(`received ${signal}, shutting down`);
 
   await new Promise<void>((resolve) => server.close(() => resolve()));
-  await Promise.allSettled([redis.quit(), prisma.$disconnect(), elasticsearch.close()]);
+  await Promise.allSettled([
+    emailQueue.close(),
+    redis.quit(),
+    prisma.$disconnect(),
+    elasticsearch.close(),
+  ]);
   log.info("shutdown complete");
   process.exit(0);
 }
