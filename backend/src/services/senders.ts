@@ -59,7 +59,58 @@ export type SenderCredentials = {
   password: string;
 };
 
+export async function ensureUserSender(userId: string): Promise<SenderView> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true, name: true, email: true },
+  });
+  if (!user) throw new NotFoundError("User not found");
+
+  const existing = await prisma.sender.findFirst({
+    where: { userId, email: user.email },
+    select: senderSelect,
+  });
+  if (existing) return existing;
+
+  const placeholder = await prisma.sender.findFirst({
+    where: { userId, email: { endsWith: "@ethereal.email" } },
+    select: { id: true },
+  });
+
+  if (placeholder) {
+    return prisma.sender.update({
+      where: { id: placeholder.id },
+      data: { email: user.email, name: user.name },
+      select: senderSelect,
+    });
+  }
+
+  const account: TestAccount = await nodemailer.createTestAccount();
+  return createSender(userId, {
+    name: user.name,
+    email: user.email,
+    smtpHost: account.smtp.host,
+    smtpPort: account.smtp.port,
+    smtpUser: account.user,
+    smtpPass: account.pass,
+  });
+}
+
 export async function listSenders(userId: string): Promise<SenderView[]> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { email: true },
+  });
+
+  if (user) {
+    await ensureUserSender(userId);
+    return prisma.sender.findMany({
+      where: { userId, email: user.email },
+      select: senderSelect,
+      orderBy: { createdAt: "asc" },
+    });
+  }
+
   return prisma.sender.findMany({
     where: { userId },
     select: senderSelect,

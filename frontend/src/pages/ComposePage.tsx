@@ -9,6 +9,7 @@ import { RichTextEditor } from "@/components/compose/RichTextEditor";
 import { SendLaterPopover } from "@/components/compose/SendLaterPopover";
 import { PageHeader } from "@/components/layout/PageHeader";
 import { Button } from "@/components/ui/Button";
+import { useCurrentUser } from "@/hooks/useAuth";
 import { useScheduleEmails, useSenders } from "@/hooks/useEmails";
 import { errorMessage } from "@/lib/api";
 import { validateComposeForm, type ComposeFormValues } from "@/lib/composeValidation";
@@ -28,17 +29,25 @@ const initialForm: ComposeForm = {
 
 export function ComposePage() {
   const navigate = useNavigate();
+  const { data: user } = useCurrentUser();
   const senders = useSenders();
   const schedule = useScheduleEmails();
   const [form, setForm] = useState<ComposeForm>(initialForm);
 
+  // Filter senders so only the logged-in user's email appears
+  const activeSenders = (senders.data ?? []).filter(
+    (s) => !user?.email || s.email.toLowerCase() === user.email.toLowerCase(),
+  );
+
   const set = <K extends keyof ComposeForm>(key: K, value: ComposeForm[K]) =>
     setForm((f) => ({ ...f, [key]: value }));
 
-  // Default to the first sender once they load.
+  // Default to the user's sender once loaded.
   useEffect(() => {
-    if (!form.senderId && senders.data?.length) set("senderId", senders.data[0].id);
-  }, [senders.data, form.senderId]);
+    if (!form.senderId && activeSenders.length) {
+      set("senderId", activeSenders[0].id);
+    }
+  }, [activeSenders, form.senderId]);
 
   const submit = () => {
     const problem = validateComposeForm(form);
@@ -102,8 +111,10 @@ export function ComposePage() {
             className="h-9 max-w-xs rounded-lg bg-field px-2.5 text-sm outline-none focus:ring-2 focus:ring-brand/30"
           >
             {senders.isPending && <option>Loading senders…</option>}
-            {senders.data?.length === 0 && <option value="">No senders configured</option>}
-            {senders.data?.map((s) => (
+            {!senders.isPending && activeSenders.length === 0 && (
+              <option value="">{user?.email ?? "No sender configured"}</option>
+            )}
+            {activeSenders.map((s) => (
               <option key={s.id} value={s.id} title={s.name}>
                 {s.email}
               </option>

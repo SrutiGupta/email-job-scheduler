@@ -8,6 +8,7 @@ import { prisma } from "../db/client";
 import { currentUserId, requireAuth } from "../auth/requireAuth";
 import { AUTH_COOKIE, authCookieOptions, clearAuthCookieOptions, signToken } from "../auth/token";
 import { UnauthorizedError, ValidationError } from "../lib/errors";
+import { ensureUserSender } from "../services/senders";
 
 const STATE_COOKIE = "oauth_state";
 const STATE_MAX_AGE_MS = 10 * 60 * 1000;
@@ -102,39 +103,48 @@ async function defaultUpsertUser(profile: GoogleProfile): Promise<AuthUser> {
     ...(profile.avatarUrl !== undefined ? { avatarUrl: profile.avatarUrl } : {}),
   };
 
+  let user: AuthUser;
   const byGoogleId = await prisma.user.findUnique({
     where: { googleId: profile.googleId },
     select: authUserSelect,
   });
   if (byGoogleId) {
-    return prisma.user.update({
+    user = await prisma.user.update({
       where: { id: byGoogleId.id },
       data: update,
       select: authUserSelect,
     });
-  }
-
-  const byEmail = await prisma.user.findUnique({
-    where: { email: profile.email },
-    select: authUserSelect,
-  });
-  if (byEmail) {
-    return prisma.user.update({
-      where: { id: byEmail.id },
-      data: { googleId: profile.googleId, ...update },
+  } else {
+    const byEmail = await prisma.user.findUnique({
+      where: { email: profile.email },
       select: authUserSelect,
     });
+    if (byEmail) {
+      user = await prisma.user.update({
+        where: { id: byEmail.id },
+        data: { googleId: profile.googleId, ...update },
+        select: authUserSelect,
+      });
+    } else {
+      user = await prisma.user.create({
+        data: {
+          googleId: profile.googleId,
+          email: profile.email,
+          name: profile.name,
+          avatarUrl: profile.avatarUrl ?? null,
+        },
+        select: authUserSelect,
+      });
+    }
   }
 
-  return prisma.user.create({
-    data: {
-      googleId: profile.googleId,
-      email: profile.email,
-      name: profile.name,
-      avatarUrl: profile.avatarUrl ?? null,
-    },
-    select: authUserSelect,
-  });
+  try {
+    await ensureUserSender(user.id);
+  } catch {
+    // If ethereal fails temporarily, user login still succeeds
+  }
+
+  return user;
 }
 
 async function defaultFindUser(id: string): Promise<AuthUser | null> {
