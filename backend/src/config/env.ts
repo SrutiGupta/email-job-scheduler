@@ -14,11 +14,15 @@ const booleanWithDefault = (defaultValue: "true" | "false") =>
     .preprocess(emptyToUndefined, z.enum(["true", "false"]).default(defaultValue))
     .transform((value) => value === "true");
 
-const encryptionKey = z
-  .string()
-  .refine((value) => Buffer.from(value, "base64").length === 32, {
+const requiredString = (message: string) =>
+  z.preprocess((value) => (typeof value === "string" ? value : ""), z.string().min(1, message));
+
+const encryptionKey = z.preprocess(
+  (value) => (typeof value === "string" ? value : ""),
+  z.string().refine((value) => Buffer.from(value, "base64").length === 32, {
     message: "ENCRYPTION_KEY must be base64 encoding of exactly 32 bytes",
-  });
+  }),
+);
 
 const productionRequired = [
   "GOOGLE_CLIENT_ID",
@@ -34,7 +38,7 @@ export const envSchema = z
     NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
     PORT: z.coerce.number().int().min(1).max(65535).default(4000),
 
-    DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
+    DATABASE_URL: requiredString("DATABASE_URL is required"),
     REDIS_URL: urlWithDefault("redis://localhost:6379"),
     FRONTEND_URL: urlWithDefault("http://localhost:5173"),
     TRUST_PROXY: booleanWithDefault("false"),
@@ -47,7 +51,10 @@ export const envSchema = z
     SLACK_CLIENT_SECRET: optionalNonEmptyString,
     SLACK_REDIRECT_URI: urlWithDefault("http://localhost:4000/auth/slack/callback"),
 
-    JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters"),
+    JWT_SECRET: z.preprocess(
+      (value) => (typeof value === "string" ? value : ""),
+      z.string().min(32, "JWT_SECRET must be at least 32 characters"),
+    ),
     ENCRYPTION_KEY: encryptionKey,
 
     ELASTICSEARCH_URL: urlWithDefault("http://localhost:9200"),

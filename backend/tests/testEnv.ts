@@ -1,0 +1,16 @@
+export const TEST_ENV = {
+  NODE_ENV: "test",
+  PORT: "4001",
+  DATABASE_URL: "postgresql://scheduler:scheduler@localhost:5433/scheduler_test?schema=public",
+  REDIS_URL: "redis://localhost:6379/1",
+  FRONTEND_URL: "http://localhost:5173",
+  TRUST_PROXY: "false",
+  JWT_SECRET: "test-jwt-secret-that-is-at-least-32-characters",
+  ENCRYPTION_KEY: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+  ELASTICSEARCH_URL: "http://localhost:9200",
+  ELASTICSEARCH_INDEX: "emails_test",
+  WORKER_CONCURRENCY: "2",
+  MIN_DELAY_BETWEEN_SENDS_MS: "0",
+  MAX_EMAILS_PER_HOUR_PER_SENDER: "10",
+  SEND_MAX_ATTEMPTS: "2",
+} as const;
