@@ -2,6 +2,7 @@ import type {
   ApiErrorBody,
   EmailCounts,
   EmailDetail,
+  EmailSearchHit,
   EmailSummary,
   ListEmailsParams,
   MailboxKind,
@@ -68,6 +69,8 @@ export const api = {
   listEmails: (kind: MailboxKind, params: ListEmailsParams) =>
     request<Paginated<EmailSummary>>(`/api/emails/${kind}${toQuery(params)}`),
   email: (id: string) => request<EmailDetail>(`/api/emails/${id}`),
+  searchEmails: (query: string, size = 100) =>
+    request<{ results: EmailSearchHit[] }>(`/api/search${toQuery({ q: query, size })}`),
   schedule: (body: ScheduleRequest, idempotencyKey?: string) =>
     request<ScheduleResponse>("/api/emails/schedule", {
       method: "POST",

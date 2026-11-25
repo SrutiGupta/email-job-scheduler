@@ -57,6 +57,14 @@ describe("api client", () => {
     expect(headers.get("Content-Type")).toBe("application/json");
   });
 
+  it("queries the Elasticsearch-backed search endpoint", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () => jsonResponse({ results: [] }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(api.searchEmails("hello world")).resolves.toEqual({ results: [] });
+    expect(fetchMock.mock.calls[0]![0]).toBe("/api/search?q=hello+world&size=100");
+  });
+
   it("handles 204 responses", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () => new Response(null, { status: 204 }));
     vi.stubGlobal("fetch", fetchMock);

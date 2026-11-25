@@ -11,6 +11,7 @@ export const emailKeys = {
   list: (kind: MailboxKind, filters: EmailFilters) => [...emailKeys.all, "list", kind, filters] as const,
   counts: () => [...emailKeys.all, "counts"] as const,
   detail: (id: string) => [...emailKeys.all, "detail", id] as const,
+  search: (query: string) => [...emailKeys.all, "search", query] as const,
 };
 
 export interface EmailFilters {
@@ -25,6 +26,16 @@ export function useEmailList(kind: MailboxKind, filters: EmailFilters) {
     initialPageParam: 1,
     getNextPageParam: (last) => (last.page * last.pageSize < last.total ? last.page + 1 : undefined),
     refetchInterval: REFRESH_MS,
+    placeholderData: keepPreviousData,
+  });
+}
+
+export function useEmailSearch(query: string, enabled = true) {
+  const trimmed = query.trim();
+  return useQuery({
+    queryKey: emailKeys.search(trimmed),
+    queryFn: () => api.searchEmails(trimmed),
+    enabled: enabled && trimmed.length > 0,
     placeholderData: keepPreviousData,
   });
 }

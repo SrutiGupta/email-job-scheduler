@@ -36,6 +36,16 @@ export interface EmailDetail extends Omit<EmailSummary, "preview"> {
   messageId: string | null;
 }
 
+export interface EmailSearchHit {
+  id: string;
+  campaignId: string;
+  recipient: string;
+  subject: string;
+  sentAt: string;
+  previewUrl: string | null;
+  score: number | null;
+}
+
 export interface Paginated<T> {
   items: T[];
   total: number;
