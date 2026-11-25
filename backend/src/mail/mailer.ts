@@ -43,6 +43,9 @@ function defaultTransportFactory(sender: MailSender): Transporter {
     },
     pool: true,
     maxConnections: 3,
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 20_000,
   });
 }
 
