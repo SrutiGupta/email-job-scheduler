@@ -82,7 +82,7 @@ export const api = {
   disconnectSlack: () => request<{ ok: boolean }>("/api/slack", { method: "DELETE" }),
 };
 
-export const GOOGLE_LOGIN_URL = "/auth/google";
+export const GOOGLE_LOGIN_URL = `${API_BASE_URL}/auth/google`;
 
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) {
