@@ -13,7 +13,15 @@ import type {
   User,
 } from "@/types/api";
 
-const API_BASE_URL = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
+const DEFAULT_PROD_API_URL =
+  typeof window !== "undefined" &&
+  window.location.hostname === "email-job-scheduler-vert.vercel.app"
+    ? "https://email-job-scheduler-978p.onrender.com"
+    : "";
+
+const API_BASE_URL = (
+  import.meta.env.VITE_API_URL || DEFAULT_PROD_API_URL
+).replace(/\/$/, "");
 
 export class ApiError extends Error {
   constructor(
