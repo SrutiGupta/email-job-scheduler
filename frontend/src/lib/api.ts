@@ -22,6 +22,8 @@ export class ApiError extends Error {
     public details?: ApiErrorBody["details"],
   ) {
     super(message);
+    this.name = "ApiError";
+    Object.setPrototypeOf(this, ApiError.prototype);
   }
 }
 

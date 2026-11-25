@@ -9,8 +9,14 @@ export function ProtectedRoute() {
   const { data: user, isPending, isError, error } = useCurrentUser();
   const location = useLocation();
 
+  const isUnauthorized =
+    (error instanceof ApiError && error.status === 401) ||
+    (error as any)?.status === 401 ||
+    (error as any)?.message?.toLowerCase()?.includes("unauthorized") ||
+    (error as any)?.message?.toLowerCase()?.includes("not authenticated");
+
   if (isPending) return <FullPageSpinner />;
-  if (isError && !(error instanceof ApiError && error.status === 401)) {
+  if (isError && !isUnauthorized) {
     return (
       <div className="h-full">
         <EmptyState
