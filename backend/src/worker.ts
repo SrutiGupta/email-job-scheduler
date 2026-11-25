@@ -12,7 +12,11 @@ import { notifyUserOfSentEmail } from "./services/slack";
 
 const log = createLogger("worker");
 
-async function main(): Promise<void> {
+export interface WorkerHandle {
+  close: () => Promise<void>;
+}
+
+export async function startWorker(): Promise<WorkerHandle> {
   await reconcileScheduledEmails();
 
   const worker = new Worker<SendEmailJobData, unknown, typeof SEND_JOB_NAME>(
@@ -49,13 +53,24 @@ async function main(): Promise<void> {
 
   log.info("worker started", { concurrency: env.WORKER_CONCURRENCY });
 
+  return {
+    close: async () => {
+      await worker.close();
+      await closeTransports();
+    },
+  };
+}
+
+async function main(): Promise<void> {
+  const handle = await startWorker();
+
   let shuttingDown = false;
   async function shutdown(signal: string): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     log.info(`received ${signal}, shutting down worker`);
-    await worker.close();
-    await Promise.allSettled([emailQueue.close(), closeTransports(), redis.quit(), prisma.$disconnect()]);
+    await handle.close();
+    await Promise.allSettled([emailQueue.close(), redis.quit(), prisma.$disconnect()]);
     log.info("worker shutdown complete");
     process.exit(0);
   }
@@ -64,7 +79,9 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
 }
 
-main().catch((error: unknown) => {
-  log.error("worker failed to start", { error: error instanceof Error ? error.stack : String(error) });
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((error: unknown) => {
+    log.error("worker failed to start", { error: error instanceof Error ? error.stack : String(error) });
+    process.exit(1);
+  });
+}
