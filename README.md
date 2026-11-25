@@ -1,186 +1,329 @@
-# 🚀 ReachInbox Full-Stack Email Job Scheduler
+# Email Job Scheduler — Engineering README
 
-Production-grade distributed email job scheduler service and dashboard built for the ReachInbox hiring assignment.
+<a id="overview"></a>
 
-- **Frontend**: React (Vite) + Tailwind CSS + TypeScript + Tiptap Editor
-- **Backend**: Express.js + TypeScript + Prisma ORM (zero raw SQL queries)
-- **Database**: PostgreSQL (Neon Cloud DB)
-- **Queue & Scheduler**: BullMQ + Redis (delayed jobs, no cron jobs)
-- **SMTP Provider**: Ethereal Email (fake SMTP sandbox)
-- **Search Engine**: Elasticsearch (searchable email history)
-- **Alerts & Integrations**: Slack OAuth integration for real-time rate limit alerts
-- **Dashboard Visibility**: BullMQ Bull-Board live queue UI
+## 1. Project Overview & Tech Stack
 
----
+Full-stack delayed-email scheduler for the ReachInbox assignment. It accepts campaigns of up to **10,000 recipients**, persists every email in PostgreSQL, enqueues one BullMQ delayed job per email, enforces per-sender/per-campaign quotas and spacing with atomic Lua scripts, sends through **Ethereal SMTP**, and exposes a React dashboard for compose, mailbox, search, and monitoring. No cron is used: `jobId = email.id` makes queue state idempotent.
 
-## 📋 Table of Contents
-1. [Architecture Overview](#architecture-overview)
-   - [BullMQ Delayed Scheduling (No Cron)](#bullmq-delayed-scheduling-no-cron)
-   - [Persistence Across Server Restarts](#persistence-across-server-restarts)
-   - [Concurrency & Minimum Delay Throttling](#concurrency--minimum-delay-throttling)
-   - [Hourly Rate Limiting & Safe Rescheduling](#hourly-rate-limiting--safe-rescheduling)
-   - [Live Slack Rate-Limit Notifications](#live-slack-rate-limit-notifications)
-   - [Idempotency & Deduplication](#idempotency--deduplication)
-2. [Features Implemented](#features-implemented)
-3. [Local Development Setup](#local-development-setup)
-   - [Prerequisites](#prerequisites)
-   - [Backend Setup](#backend-setup)
-   - [BullMQ Worker](#bullmq-worker)
-   - [Frontend Setup](#frontend-setup)
-4. [Environment Variables](#environment-variables)
-5. [API Reference & Queue Monitoring](#api-reference--queue-monitoring)
-6. [Design Trade-offs & Assumptions](#design-trade-offs--assumptions)
+| Layer | Choice | Source |
+| --- | --- | --- |
+| API | Express 5, TypeScript, Zod, Helmet, cookie-parser, express-rate-limit | `backend/src/app.ts`, `backend/src/routes/*` |
+| Persistence | Prisma 6.19.3 + PostgreSQL 16 | `backend/prisma/schema.prisma` |
+| Queue/cache | BullMQ 6.7.8, ioredis 6, Redis 7 (AOF, noeviction) | `backend/src/queue/*`, `backend/src/lib/rateLimiter.ts` |
+| Mail | Nodemailer 10 + Ethereal test accounts | `backend/src/mail/mailer.ts`, `backend/src/services/senders.ts` |
+| Search | `@elastic/elasticsearch` 8.19.2 | `backend/src/lib/elasticsearch.ts`, `backend/src/services/emailSearch.ts` |
+| Frontend | React 19, Vite 8, Tailwind 4, Tiptap 3, TanStack Query 5, Sonner | `frontend/src/*` |
+| Ops | Bull Board 9.14, health endpoints, optional Caddy image | `backend/src/routes/admin.ts`, `frontend/Caddyfile` |
+| Tests | Vitest 3 (Node backend, jsdom frontend) | `backend/tests/*`, `frontend/src/**/*.test.*` |
 
----
+Backend requires Node **>=20.19**; frontend requires Node **>=22.12**. Recommend Node 22 LTS. Root `package.json` has no scripts.
 
-## 🏛 Architecture Overview
+<a id="toc"></a>
 
-### BullMQ Delayed Scheduling (No Cron)
-- **Strictly No Cron**: No `node-cron`, `agenda`, OS cron, or setInterval pollers.
-- All email schedules are calculated deterministically on campaign creation.
-- Each email is enqueued as an individual BullMQ delayed job (`delay = scheduledAt - now`).
-- BullMQ uses Redis sorted sets (`zset`) with microsecond timestamps, triggering workers immediately when jobs are due.
+## 2. Table of Contents
 
-### Persistence Across Server Restarts
-- If the server or worker crashes or restarts:
-  1. **Redis Persistence**: BullMQ delayed jobs in Redis survive restarts.
-  2. **Database Reconciliation on Boot**: When the worker boots, `reconcileScheduledEmails()` scans PostgreSQL for any `SCHEDULED` emails that are not yet enqueued in Redis and re-enqueues them with their original calculated delay.
-  3. **No Duplicate Sends**: Idempotent state transitions (`SCHEDULED` &rarr; `SENDING` &rarr; `SENT`) ensure that completed or in-flight emails are never re-sent.
+- [1. Project Overview & Tech Stack](#overview)
+- [2. Table of Contents](#toc)
+- [3. Docker Setup & Quick Start](#docker)
+- [4. Ethereal Email Setup & Environment Variables](#env)
+- [5. Architecture Overview](#architecture)
+- [6. Persistence, Idempotency & Crash Recovery](#persistence)
+- [7. Rate Limiting, Concurrency & Throughput](#rate-limiting)
+- [8. Handling Large Email Batches and Load Testing](#load-test)
+- [9. Elasticsearch Search, Slack Integration & Bull Board Monitoring](#observability)
+- [10. Features Implemented — Assignment Mapping](#features)
+- [11. Engineering Trade-offs, Assumptions & Limitations](#tradeoffs)
 
-### Concurrency & Minimum Delay Throttling
-- **Worker Concurrency**: Configurable via `WORKER_CONCURRENCY=5` (parallel jobs processed per worker instance).
-- **Inter-Email Delay**: A configurable delay (`MIN_DELAY_BETWEEN_SENDS_MS=2000`) mimics real ESP throttling to protect sender reputation.
-- BullMQ rate limiters and atomic Redis keys ensure that parallel workers do not violate throttling rules.
+<a id="docker"></a>
 
-### Hourly Rate Limiting & Safe Rescheduling
-- **Per-Sender Quotas**: Configurable via `MAX_EMAILS_PER_HOUR_PER_SENDER=200`.
-- **Atomic Counters**: Backed by Redis sliding hour windows (`ratelimit:{senderId}:{hourWindow}`).
-- **Zero Job Dropping**: When an hourly quota is reached:
-  - Jobs are **NOT dropped or failed**.
-  - The job is deferred to the next available hour window while maintaining chronological sequence order.
+## 3. Docker Setup & Quick Start
 
-### Live Slack Rate-Limit Notifications
-- Real OAuth 2.0 flow: Users connect Slack via the dashboard button.
-- Token and incoming webhook are securely stored per user in PostgreSQL via Prisma.
-- The moment a sender hits their hourly quota, the worker immediately triggers `notifyRateLimit()` which posts an alert to the user's connected Slack channel.
-- Safe fallback: If Slack is not connected, the rate-limit delay still works safely without crashing.
+### 3.1 Infrastructure
 
----
-
-## ✨ Features Implemented
-
-### 🖥 Backend
-- [x] **Relational Persistence**: PostgreSQL with Prisma ORM (all queries through type-safe Prisma client).
-- [x] **BullMQ Queue**: Redis-backed delayed job queue with concurrency control.
-- [x] **Multiple Senders**: Supports multiple Ethereal SMTP senders per account.
-- [x] **Elasticsearch Indexing**: Scheduled and sent emails indexed in Elasticsearch for fast search.
-- [x] **Bull-Board UI**: Live real-time dashboard at `/admin/queues` for inspecting queue jobs and throughput.
-- [x] **Slack OAuth & Webhooks**: Real OAuth connect flow + automated alert dispatch when rate limit is reached.
-- [x] **Attachment Support**: Base64 file attachments (images, PDFs, documents) piped into Nodemailer transports.
-
-### 🎨 Frontend
-- [x] **Google OAuth Login**: Real Google sign-in with redirect to dashboard; user avatar, name, and email in header.
-- [x] **Dashboard Tabs**: Scheduled Emails, Sent Emails, with loading skeletons and empty states.
-- [x] **Compose Workflow**:
-  - Auto-selects logged-in user's verified sender email.
-  - Multi-recipient entry + CSV/text lead list parser with count detection.
-  - Rich text editor (headings, bold, italic, lists, quotes, alignment).
-  - Configurable start time, delay between emails, and hourly limit.
-  - Attachment upload with image thumbnails, document icons, size limits, and remove buttons.
-- [x] **Email Detail View**:
-  - Matches Figma UI precisely (Subject + Message ID header, star, expandable sender metadata).
-  - Sanitized rich HTML body rendering with matching typography.
-  - Downloadable attachment thumbnail cards with format and size display.
-  - Direct link to inspect generated fake email in Ethereal Sandbox.
-- [x] **Live Slack Integration**: Header button with real-time connection status badge and disconnect action.
-
----
-
-## 🛠 Local Development Setup
-
-### Prerequisites
-- Node.js 20+
-- Redis (running locally on port 6379 or via Docker)
-- PostgreSQL (Neon Cloud or local Docker)
-- Elasticsearch (running on port 9200)
+Compose defines infrastructure only; API and worker run via npm scripts.
 
 ```bash
-# Clone the repository
-git clone https://github.com/SrutiGupta/email-job-scheduler.git
-cd email-job-scheduler
+docker compose config --quiet
+docker compose up -d
+docker compose ps
+docker compose logs -f postgres redis elasticsearch
+docker compose stop          # keep containers
+docker compose start
+docker compose down          # keep named volumes
+docker compose down -v       # DESTRUCTIVE: delete pg-data, redis-data, es-data
 ```
 
-### 1. Backend Setup
+| Service | Image | Host → container | Volume / healthcheck |
+| --- | --- | --- | --- |
+| `postgres` | `postgres:16-alpine` | `5433 → 5432` | `pg-data`; `pg_isready -U scheduler -d scheduler`; `infra/postgres/init.sql` creates `scheduler_test` on fresh volume |
+| `redis` | `redis:7-alpine` | `6379 → 6379` | `redis-data`; `redis-cli ping`; AOF everysec, noeviction |
+| `elasticsearch` | `docker.elastic.co/elasticsearch/elasticsearch:8.19.2` | `9200 → 9200` | `es-data`; single-node, security disabled locally, 512 MB heap, cluster-health check (10s/10s/30, 60s start period) |
+
+### 3.2 First run
+
 ```bash
 cd backend
-cp .env.example .env
-# Fill in your database URL and Google/Slack credentials
+cp .env.example .env          # DATABASE_URL is required; example points to Compose Postgres
 npm install
 npm run db:generate
 npm run db:deploy
-npm run senders:create
-npm run dev
+npm run dev                   # API: http://localhost:4000 (terminal 1)
 ```
 
-### 2. BullMQ Worker
-In a separate terminal:
 ```bash
 cd backend
-npm run dev:worker
+npm run dev:worker            # terminal 2; reconciles before consuming
 ```
 
-### 3. Frontend Setup
-In a third terminal:
 ```bash
 cd frontend
 cp .env.example .env
 npm install
-npm run dev
+npm run dev                   # UI: http://localhost:5173 (terminal 3)
 ```
-Open **`http://localhost:5173`** in your browser.
 
----
+Open `http://localhost:5173` and sign in with Google. The Google callback calls `ensureUserSender()`; `GET /api/senders` also ensures a sender. `GET /auth/me` only returns the user. Bull Board is at `http://localhost:4000/admin/queues/`.
 
-## 🔑 Environment Variables
+> Fresh DB: committed migrations predate `Campaign.attachments Json?`. Run `npm run db:migrate` once after `db:deploy` to generate the missing migration before using attachments (§11).
 
-### Backend (`backend/.env`)
-| Variable | Description |
-|---|---|
-| `DATABASE_URL` | PostgreSQL connection string (Prisma) |
-| `REDIS_URL` | Redis connection URL (`redis://localhost:6379`) |
-| `FRONTEND_URL` | Origin of the frontend (`http://localhost:5173`) |
-| `GOOGLE_CLIENT_ID` | Google OAuth Client ID |
-| `GOOGLE_CLIENT_SECRET` | Google OAuth Client Secret |
-| `GOOGLE_REDIRECT_URI` | `http://localhost:4000/auth/google/callback` |
-| `SLACK_CLIENT_ID` | Slack App Client ID |
-| `SLACK_CLIENT_SECRET` | Slack App Client Secret |
-| `SLACK_REDIRECT_URI` | Public HTTPS callback (e.g. ngrok) |
-| `JWT_SECRET` | 32+ character secret for state and session tokens |
-| `ENCRYPTION_KEY` | 32-byte base64 key for sender credentials |
-| `WORKER_CONCURRENCY` | Number of parallel jobs worker executes (default: `5`) |
-| `MIN_DELAY_BETWEEN_SENDS_MS` | Minimum gap between consecutive sends (default: `2000`) |
-| `MAX_EMAILS_PER_HOUR_PER_SENDER` | Sender hourly throttle threshold (default: `200`) |
+### 3.3 Verify
 
-### Frontend (`frontend/.env`)
-| Variable | Description |
-|---|---|
-| `VITE_API_PROXY` | `http://localhost:4000` (used by Vite dev proxy) |
-| `VITE_API_URL` | Leave empty for same-origin relative API requests |
-
----
-
-## 📊 Live Queue Monitoring
-
-The BullMQ queue dashboard is exposed at:
+```bash
+cd backend && npm run typecheck && npm test && npm run build
+cd frontend && npm run typecheck && npm test && npm run build
+curl http://localhost:4000/health/live
+curl http://localhost:4000/health/ready
+curl http://localhost:4000/api/emails/counts          # 401 until signed in
+curl -u "$BULL_BOARD_USER:$BULL_BOARD_PASSWORD" http://localhost:4000/admin/queues/
 ```
-http://localhost:4000/admin/queues
+
+Backend tests are configured by `backend/tests/testEnv.ts` via `backend/vitest.config.ts`: DB `scheduler_test` on `:5433`, Redis DB `/1`, ES index `emails_test`. Frontend tests use jsdom.
+
+### 3.4 Optional production frontend image
+
+There is no backend Dockerfile and no frontend service in Compose. `frontend/Dockerfile` builds with `node:22-bookworm-slim`, copies `dist/` into `caddy:2-alpine`, and uses `frontend/Caddyfile`: proxy `/api/*` and `/auth/*` to `{$BACKEND_ORIGIN:backend:4000}`, SPA fallback to `/index.html`.
+
+```bash
+docker build -t email-scheduler-frontend ./frontend
 ```
-Provides real-time visibility into active, waiting, delayed, and completed jobs.
 
----
+Set `TRUST_PROXY=true` on the API behind Caddy.
 
-## ⚖️ Design Trade-offs & Assumptions
+<a id="env"></a>
 
-1. **Ethereal Mailbox**: Ethereal Email sandbox accounts are provisioned per sender. All sent emails contain an Ethereal preview link visible in the email detail view.
-2. **Stateless OAuth State**: OAuth handshake state tokens are signed with HMAC-SHA256 (`JWT_SECRET`) with a 10-minute TTL. This ensures cross-origin compatibility between localhost and tunnel domains without relying on third-party cookies.
-3. **Queue Replay Idempotency**: Schedule requests support an optional `Idempotency-Key` header. If a duplicate request is received, the campaign is returned without duplicating queue jobs or database rows.
+## 4. Ethereal Email Setup & Environment Variables
+
+### 4.1 Ethereal accounts
+
+- `ensureUserSender()` runs in the Google OAuth callback (`backend/src/routes/auth.ts`) and in `listSenders()` (`backend/src/services/senders.ts`). The visible `From` address is the user’s Google email; SMTP credentials come from a fresh Ethereal account.
+- `npm run senders:create -- [count]` creates missing `@ethereal.email` senders (default `2`, max `50`) for the latest user; **requires one prior Google login**, is idempotent for existing addresses, sets `ETHEREAL_CACHE=no`, and prints credentials to stdout (`backend/scripts/createSenders.ts`).
+- Sender CRUD: `GET /api/senders`, `GET /api/senders/:id`, `POST /api/senders`, `PATCH /api/senders/:id`, `DELETE /api/senders/:id` (`backend/src/routes/senders.ts`). There is no `POST /api/senders/test` route; preview URLs come from send results and are stored on sent emails.
+- Passwords and Slack webhooks are AES-256-GCM encrypted as `v1.<iv>.<authTag>.<ciphertext>` using base64 `ENCRYPTION_KEY`, decrypted only when needed (`backend/src/lib/crypto.ts`). Never commit real credentials.
+
+Generate secrets with `openssl rand -base64 32` or `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`.
+
+### 4.2 Backend environment
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `NODE_ENV` | `development` | `development`, `test`, `production`; production enables secure cookies and mandatory OAuth/Bull Board vars |
+| `PORT` | `4000` | Express/Bull Board port |
+| `DATABASE_URL` | required | Example from `.env.example`: `postgresql://scheduler:scheduler@localhost:5433/scheduler` |
+| `REDIS_URL` | `redis://localhost:6379` | ioredis for queues/counters/readiness |
+| `FRONTEND_URL` | `http://localhost:5173` | CORS origin and OAuth redirect target |
+| `TRUST_PROXY` | `false` | `true`, `false`, or numeric hop count for `X-Forwarded-For` |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | — | Google OAuth; `/auth/google` returns `503` if unset |
+| `GOOGLE_REDIRECT_URI` | `http://localhost:4000/auth/google/callback` | Register in Google Console |
+| `JWT_SECRET` | — | At least 32 chars; HMAC key for 7-day HttpOnly `session` cookie |
+| `ENCRYPTION_KEY` | — | Base64 that decodes to exactly 32 bytes |
+| `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET` | — | Slack OAuth; required in production |
+| `SLACK_REDIRECT_URI` | `http://localhost:4000/auth/slack/callback` | `/auth/slack/callback` and `/slack/callback` are registered |
+| `ELASTICSEARCH_URL` | `http://localhost:9200` | ES node |
+| `ELASTICSEARCH_INDEX` | `emails` | Derived index of `SENT` mail |
+| `WORKER_CONCURRENCY` | `5` | Integer `1..100` |
+| `MIN_DELAY_BETWEEN_SENDS_MS` | `2000` | Per-sender spacing gap |
+| `MAX_EMAILS_PER_HOUR_PER_SENDER` | `200` | Sender hourly ceiling |
+| `SEND_MAX_ATTEMPTS` | `3` | BullMQ attempts per job (`1..10`) |
+| `BULL_BOARD_USER`, `BULL_BOARD_PASSWORD` | — | Basic Auth; must be set together; missing pair → `503` |
+
+Production startup requires `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SLACK_CLIENT_ID`, `SLACK_CLIENT_SECRET`, `BULL_BOARD_USER`, `BULL_BOARD_PASSWORD`. Treat `JWT_SECRET` and `ENCRYPTION_KEY` as mandatory everywhere.
+
+Google: authorize `http://localhost:4000/auth/google/callback`, scopes `openid email profile`. Slack: `incoming-webhook` scope and redirect above; state is HMAC-signed for 10 minutes; use an HTTPS tunnel in real deployments. There are no email/password backend routes; the UI email form is an inert toast (`frontend/src/pages/LoginPage.tsx`).
+
+Frontend: `VITE_API_PROXY` defaults to `http://localhost:4000` (Vite proxies `/api`, `/auth`); when set, `VITE_API_URL` prefixes every frontend API request, so leave it empty locally (`frontend/src/lib/api.ts`, `frontend/vite.config.ts`).
+
+<a id="architecture"></a>
+
+## 5. Architecture Overview
+
+```mermaid
+flowchart LR
+  UI["React 19<br/>compose, mailboxes, search"] --> API["Express 5<br/>auth, REST, Zod"]
+  API --> PG[("PostgreSQL 16<br/>users/senders/campaigns/emails/slack")]
+  API --> SCHED["scheduleCampaign()"]
+  SCHED --> PG
+  SCHED --> Q[("BullMQ delayed jobs<br/>email-send")]
+  API --> ES[("Elasticsearch<br/>SENT index")]
+  API --> BB["Bull Board /admin/queues"]
+  Q --> W["Worker + reconcile()"]
+  W --> LUA[("Redis Lua<br/>quota + spacing")]
+  W --> PG
+  W --> SMTP["Ethereal SMTP"]
+  W --> ES
+  W --> SLACK["Slack webhook"]
+  API --> H["/health/live + /health/ready"]
+  H --> PG
+  H --> Q
+  H --> ES
+```
+
+**End-to-end flow:** (1) UI posts `senderId`, `subject`, `recipients`, `body`, `startAt`, `delaySeconds`, `hourlyLimit`, optional base64 `attachments`, and a generated `Idempotency-Key` to `POST /api/emails/schedule`; (2) API validates, dedupes, clamps `startAt`, inserts campaign + `SCHEDULED` emails in one transaction and enqueues 500-job chunks; (3) worker runs `reconcileScheduledEmails()` before consuming `send-email` jobs; (4) Lua reserves hourly quota then spacing slot; (5) quota exhaustion stores `quotaWindow`, updates `Email.scheduledAt = nextWindowStart + sequence`, moves the job to delayed and throws `DelayedError`, with a best-effort Slack alert deduped per user/sender/hour; spacing deferral stores `slot`, updates `scheduledAt`, and defers similarly; (6) processor claims `SCHEDULED → SENDING`, sends via Nodemailer with decrypted credentials and attachments; (7) success commits `SENT` with `messageId`/`previewUrl` (5 DB write retries), then ES indexing and Slack notification run via `Promise.allSettled`; (8) failures retry with exponential 5s backoff or end `FAILED`; (9) UI polls `/api/emails/scheduled` and `/api/emails/sent` every 5s; (10) Sent search calls `/api/search?q=...&size=100`.
+
+**HTTP surface:** `GET /auth/google|/auth/google/callback`, `GET /auth/me`, `POST /auth/logout`, `GET /auth/slack|/auth/slack/callback|/slack/callback`, `POST /api/emails/schedule`, `GET /api/emails/counts|/scheduled|/sent|/:id`, `GET|POST /api/senders`, `GET|PATCH|DELETE /api/senders/:id`, `GET /api/search`, `GET /api/slack/connect|/api/slack/status|/api/slack`, `DELETE /api/slack`, `GET /admin/queues*`, `GET /health/live|/ready`. Errors are `{ error, code?, details? }`: `AppError` adds `code`, Zod adds `details[]`, 404/500 return a plain `error`, and search validation returns `400 { "error": "Invalid search query" }`. Rate limits: auth router 100 requests/15 min, Slack router 60/15 min.
+
+<a id="persistence"></a>
+
+## 6. Persistence, Idempotency & Crash Recovery
+
+| Model | Key fields / constraints |
+| --- | --- |
+| `User` | `googleId @unique`, `email @unique`, relations to senders/campaigns/emails/Slack |
+| `Sender` | encrypted `smtpPassEnc`, `@@unique([userId, email])`, cascade delete |
+| `Campaign` | `subject`, `body`, `attachments Json?`, `startAt`, `delayMs`, `hourlyLimit`, `@@unique([userId, idempotencyKey])` |
+| `Email` | `recipient`, `sequence`, `requestedAt`, `scheduledAt`, `status`, `sentAt`, `failedAt`, `attempts`, `error`, `messageId`, `previewUrl`; indexes `(campaignId, sequence)`, `(userId, status, scheduledAt)`, `(status, scheduledAt)`; unique `(campaignId, recipient)` |
+| `SlackConnection` | `userId @unique`, encrypted `webhookUrlEnc`; plaintext `channelName`, `teamName`, `connectedAt`, `disabledAt` |
+
+`EmailStatus = SCHEDULED | SENDING | SENT | FAILED`.
+
+```mermaid
+stateDiagram-v2
+  [*] --> SCHEDULED: schedule + enqueue
+  SCHEDULED --> SENDING: processor claims
+  SENDING --> SENT: SMTP success
+  SENDING --> SCHEDULED: retryable failure
+  SENDING --> FAILED: final attempt / interrupted / orphan
+  SCHEDULED --> SCHEDULED: quota or spacing deferral
+  SENT --> [*]
+  FAILED --> [*]
+```
+
+- PostgreSQL is source of truth; Redis holds disposable delayed jobs and counters; ES is derived.
+- Header `Idempotency-Key` wins over the body key. Replays return the original campaign with `replayed: true` and recalculated `duplicatesRemoved`; concurrent duplicates with a key are resolved from Prisma `P2002`, while other `P2002` errors are rethrown.
+- Recipient dedupe reports `duplicatesRemoved`; `jobId = email.id` makes re-enqueue safe.
+- A `SENDING` row seen by the processor becomes `FAILED` with `Send was interrupted; not retried to avoid a duplicate`.
+- `reconcileScheduledEmails()` pages `SCHEDULED` rows by `id` in batches of 500, re-enqueues missing/completed/failed jobs, restores `quotaWindow = hourWindowOf(scheduledAt)` only when `scheduledAt !== requestedAt`, and marks `SENDING` rows without a live job as `Send outcome unknown after restart`.
+- This favors **at-most-once** delivery for interrupted sends; no duplicate auto-resend.
+
+<a id="rate-limiting"></a>
+
+## 7. Rate Limiting, Concurrency & Throughput
+
+| Control | Default | Scope |
+| --- | --- | --- |
+| `WORKER_CONCURRENCY` | `5` (`1..100`) | parallel jobs per worker |
+| `MAX_EMAILS_PER_HOUR_PER_SENDER` | `200` | `rl:sender:<id>:h:<window>` |
+| Campaign `hourlyLimit` | `1..10000` | `rl:campaign:<id>:h:<window>`; effective rate = env ceiling + campaign limit |
+| `MIN_DELAY_BETWEEN_SENDS_MS` | `2000` ms | `rl:sender:<id>:next` |
+| Campaign `delaySeconds` | UI default `2`s, API `0..3600` | `rl:campaign:<id>:next` |
+| `SEND_MAX_ATTEMPTS` | `3` | exponential backoff `5000`ms |
+
+- Hourly Lua: `window = floor(now / 3600000)`; scans 744 buckets (~31 days), atomically INCRs sender + campaign counters, TTL `(window + 2) * HOUR - now`; returns future window or `-1`.
+- Spacing Lua: `slot = max(now, storedSenderNext, storedCampaignNext)`, stores `slot + gap` with PX TTL; defer if `slot > now + 50ms`.
+- `deferJob()` updates job data and `Email.scheduledAt`, then `moveToDelayed()` and throws `DelayedError`. The hourly Slack alert scopes `batch` when the campaign limit is tighter than the sender ceiling, otherwise `sender`; dedupe key is `slack:notified:<userId>:<senderId>:<hourWindow>` with TTL 3600s.
+- Limits apply at **processing time**, not enqueue time: a 10k campaign is accepted immediately and paced. Defaults: max 200/hour per sender, ≥2s apart; concurrency cannot bypass Lua caps. `Sender.hourlyLimit` is stored but not enforced (§11).
+
+<a id="load-test"></a>
+
+## 8. Handling Large Email Batches and Load Testing
+
+- `POST /api/emails/schedule` accepts ≤10,000 recipients, subject ≤300 chars, body ≤100,000 chars, ≤10 base64 attachments; dedupes, clamps `startAt`, sets `scheduledAt = firstSendAt + index * delayMs`.
+- Transaction inserts campaign once, emails in 1,000-row chunks; enqueue uses 500-job chunks with deterministic IDs.
+- CSV/TXT parser (`frontend/src/lib/parseLeads.ts`) accepts any column whose header contains `email`, ignores the header row, handles CRLF, rejects >10,000 rows or >1 MB, and reports empty/invalid rows.
+
+```bash
+cd backend
+npm run senders:create -- 1     # only after one Google login
+npm run load-test -- 1000 20 0
+```
+
+`loadTest.ts` validates `count` (default `1000`, integer `1..10000`), `hourlyLimit` (default `20`, positive integer), `delaySeconds` (default `0`, finite `>=0`; API later enforces `<=3600`). It picks the first sender by `createdAt asc`, generates `leadN@example.test`, uses `load-test-<timestamp>-<random>` as idempotency key, and prints elapsed time, campaign ID, limits, and `delayed|waiting|active|completed` job counts.
+
+```bash
+npm run clean         # prompt; exits without confirmation
+npm run clean:yes     # non-interactive
+npm run clean:full    # attempts legacy ratelimit:* cleanup; see §11
+```
+
+Cleanup refuses `NODE_ENV=production` (`Refusing to run clean in production.`), deletes emails → campaigns, obliterates `email-send`, clears ES docs with `deleteByQuery match_all`, preserves users/senders/Slack. Stop the worker first.
+
+<a id="observability"></a>
+
+## 9. Elasticsearch Search, Slack Integration & Bull Board Monitoring
+
+**Elasticsearch:** client node `ELASTICSEARCH_URL`, `requestTimeout: 3000`, `maxRetries: 0`; `pingElasticsearch()` throws `Elasticsearch ping failed` when `ping()` resolves `false` (transport rejections propagate). Index is created lazily; only `SENT` docs are written after DB commit. Mapping: `id/userId/campaignId/senderId/senderEmail/messageId/previewUrl/status` keyword, `senderName/recipient/subject/body` text (`recipient.keyword`), `sentAt` date. `GET /api/search?q=&from=&size=` validates `q 1..200`, `from 0..10000`, `size 1..100` (defaults `0`/`20`). The bool query filters `userId` + `status:"SENT"`, then uses `multi_match` with `fields: ["subject^3","recipient^2","body","senderEmail"]`, `type:"best_fields"`, `fuzziness:"AUTO"`, sorted `sentAt desc`. The UI only searches Sent, debounces 300ms, requests `size=100`, and shows `Found N of M` (`N = hits.length`, `M = counts.sent`) or `Not found` (`SearchSummary.tsx`, `EmailSearchResults.tsx`).
+
+**Slack:** routes `GET /api/slack/connect`, `GET /auth/slack`, `GET /auth/slack/callback`, `GET /slack/callback`, `GET /api/slack/status`, `GET /api/slack`, `DELETE /api/slack`; HMAC state valid 10 minutes; only `webhookUrlEnc` is encrypted, `channelName`/`teamName` are plaintext; no bot token. Quota alerts dedupe per user/sender/hour (TTL 3600s) and use a 5s fetch timeout; per-send notifications have no fetch timeout. HTTP `404`/`410` or bodies containing `invalid_auth`, `account_inactive`, `channel_not_found`, or `webhook_not_found` set `disabledAt`; the UI offers Connect (`SlackConnect.tsx`, `useSlack.ts`).
+
+**Bull Board / health:** `/admin/queues` uses Basic Auth; missing credentials return `503 { "error": "Bull Board is not configured on the server" }`, wrong credentials `401`, valid `200`; queue `email-send`. `/health/live` → `{ "status": "ok" }`. `/health/ready` runs `SELECT 1`, Redis `PING`, ES `ping()` in parallel → `200 { "status":"ok", "checks": { "postgres":"up", "redis":"up", "elasticsearch":"up" } }` or `503 { "status":"unavailable", "checks": { ...:"down" } }`; errors are logged, not returned.
+
+<a id="features"></a>
+
+## 10. Features Implemented — Assignment Mapping
+
+### 10.1 Backend
+
+| Requirement | Implementation / source |
+| --- | --- |
+| Setup, validation, errors | `app.ts`, `config/env.ts`, `lib/errors.ts` |
+| Prisma schema/migrations | 5 models, enums, unique/indexes, 2 migrations in `prisma/*` |
+| Auth | Google OAuth, HMAC `session` cookie, `POST /auth/logout`, owner scoping — `routes/auth.ts`, `auth/token.ts` |
+| Senders | Ethereal provisioning, AES-GCM encryption, GET/POST/PATCH/DELETE CRUD — `services/senders.ts`, `routes/senders.ts`, `lib/crypto.ts` |
+| Email scheduler | Zod, dedupe, idempotency, 10k recipients, transaction — `services/schedule.ts`, `routes/campaigns.ts` |
+| Background jobs | BullMQ delayed jobs, retries/backoff, graceful shutdown — `queue/emailQueue.ts`, `worker.ts` |
+| Rate limits | Atomic Lua quota/spacing, deferral — `lib/rateLimiter.ts`, `queue/emailProcessor.ts` |
+| Persistence/recovery | PostgreSQL truth, reconciliation, at-most-once — `queue/reconcile.ts` |
+| Worker concurrency | `WORKER_CONCURRENCY` consumed by BullMQ `Worker` — `worker.ts` |
+| Delivery | Nodemailer + Ethereal, decrypted SMTP, attachments forwarded, preview URL — `mail/mailer.ts` |
+| Read APIs | Counts, `/scheduled`, `/sent`, detail with ownership — `routes/emailQueries.ts` |
+| Slack/ES | OAuth webhook, quota alerts, per-send notifications, SENT index, search — `services/slack.ts`, `services/emailSearch.ts`, `routes/search.ts` |
+| Ops/tests | Bull Board, health, router rate limits, Vitest — `routes/admin.ts`, `routes/health.ts`, `tests/*` |
+
+### 10.2 Frontend
+
+| Requirement | Implementation / source |
+| --- | --- |
+| Login/authentication | Functional Google link; email form is inert toast; `ProtectedRoute` guards all routes except `/login`; unknown → `/scheduled` (`LoginPage.tsx`, `App.tsx`, `ProtectedRoute.tsx`) |
+| Dashboard and tables | `AppLayout`/`Sidebar` wrap `/scheduled` and `/sent`; Slack UI is rendered by `MailboxToolbar`; Sonner `Toaster` in `main.tsx` |
+| Email compose | Recipient chips/paste, CSV/TXT, Tiptap rich text, subject, sender chosen by email match, generated `Idempotency-Key` (`ComposePage.tsx`, `RecipientField.tsx`, `RichTextEditor.tsx`, `parseLeads.ts`) |
+| Scheduling controls | Now/later, delay seconds, hourly limit, validation; first/last send times shown in success toast (`SendLaterPopover.tsx`, `composeValidation.ts`) |
+| Attachments | 10 files, 10MB each / 25MB total, allowed types, base64; rendered as preview/download cards in detail (`AttachmentSection.tsx`, `EmailDetailPage.tsx`) |
+| Mailboxes | Status popover, 5s polling, 25/page “Load more”, skeletons/empty states (`MailboxPage.tsx`, `MailboxToolbar.tsx`, `EmailList.tsx`, `EmailRow.tsx`) |
+| Elasticsearch search | Sent-only debounced search showing recipient/subject/date + `Found N of M` pill; `score`/`previewUrl` are typed but not rendered (`EmailSearchResults.tsx`, `SearchSummary.tsx`) |
+| Email detail | DOMPurify-sanitized HTML via `dangerouslySetInnerHTML`, attachment cards/downloads, Ethereal preview link (`EmailDetailPage.tsx`) |
+| Data layer | On 401 clear user and remove `emails`/`senders`; `refetchOnWindowFocus:false`; up to 2 retries for non-4xx; `/auth/me` no retries (`main.tsx`) |
+| Tests | Vitest/Testing Library: `ProtectedRoute.test.tsx`, `EmailSearchResults.test.tsx`, `api.test.ts`, `composeValidation.test.ts`, `emailCounts.test.ts`, `parseLeads.test.ts` |
+
+<a id="tradeoffs"></a>
+
+## 11. Engineering Trade-offs, Assumptions & Limitations
+
+**Trade-offs:** delayed jobs over cron (exact timing/observability); PostgreSQL truth + Redis derived state (durable audit, disposable queues); campaign stores body once (avoids 10k copies); Lua over app-level counters (atomic races); at-most-once for interrupted sends (no duplicates); ES/Slack hooks after commit because SMTP cannot join DB transactions; signed stateless Slack state; 5s polling over WebSockets; local ES security disabled for quick start.
+
+**Assumptions:** Ethereal is a sandbox; Google login required; OAuth origins must match deployment; Redis/Postgres trusted internal services; ES required for full readiness; Compose exposes infrastructure only.
+
+**Known limitations:**
+
+1. `Campaign.attachments` is in `schema.prisma` but missing from committed migrations; run `npm run db:migrate` on a fresh DB and commit the generated migration later.
+2. Frontend allows 10×10MB / 25MB total attachments, but `express.json({ limit: "1mb" })` caps the base64 body; body-parser raises `413`, but the custom error handler maps unknown errors to `500 {"error":"Something went wrong"}`.
+3. `senders:create` prints Ethereal credentials to stdout unconditionally — local convenience only, unsuitable for production logs.
+4. `Sender.hourlyLimit` is stored/exposed but the worker enforces only `MAX_EMAILS_PER_HOUR_PER_SENDER` and `Campaign.hourlyLimit`.
+5. `clean:full` scans legacy `ratelimit:*`; live keys are `rl:*`, `rl:campaign:*` and `slack:notified:*`, so stale keys need `redis-cli SCAN/DEL` or `docker compose down -v`.
+6. ES indexes only `SENT`; `/api/search` has no `status` parameter (Zod strips unknown keys), no `total`, caps `size<=100`; UI `M` comes from counts.
+7. Scheduled mailbox search uses PostgreSQL `contains` (case-insensitive `LIKE`), not ES; the same path serves non-ES Sent list filtering.
+8. Orphaned `SENDING` rows are failed, never auto-resent.
+9. `Promise.allSettled()` results are ignored, so post-send ES/Slack hook failures are swallowed, not logged; no dead-letter queue. Only `notifyRateLimit()` logs its own failures.
+10. `composeValidation.ts` does not check attachment sizes; `AttachmentSection.tsx` enforces them locally.
+11. A decorative star button lives in `EmailDetailPage.tsx`; the underline toolbar button calls `toggleUnderline()` without registering a Tiptap Underline extension.
+12. `backend/tests/slackRoutes.test.ts` expects older `{channelName,teamName}` / `204` and `connect(userId,{channelName})`; runtime returns `{connected,team,channel,connectedAt}` / `{ok:true}` and calls `connect(userId,teamName,channelName,webhookUrl)`.
+13. Health and Bull Board routes are unversioned; enable `TRUST_PROXY` behind proxies for correct client IPs.
