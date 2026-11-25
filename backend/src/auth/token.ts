@@ -67,17 +67,19 @@ export function verifyToken(token: string | undefined, now: number = Date.now())
   }
 }
 
+const useSecureCrossSiteCookies = isProd || env.FRONTEND_URL.startsWith("https://");
+
 export const authCookieOptions: CookieOptions = {
   httpOnly: true,
-  sameSite: isProd ? "none" : "lax",
-  secure: isProd,
+  sameSite: useSecureCrossSiteCookies ? "none" : "lax",
+  secure: useSecureCrossSiteCookies,
   maxAge: MAX_AGE_MS,
   path: "/",
 };
 
 export const clearAuthCookieOptions: CookieOptions = {
   httpOnly: true,
-  sameSite: isProd ? "none" : "lax",
-  secure: isProd,
+  sameSite: useSecureCrossSiteCookies ? "none" : "lax",
+  secure: useSecureCrossSiteCookies,
   path: "/",
 };

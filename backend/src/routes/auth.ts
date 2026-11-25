@@ -170,10 +170,11 @@ export function createAuthRouter(dependencies: AuthDependencies = {}): Router {
     }
 
     const state = signToken("oauth_google", Date.now(), STATE_MAX_AGE_MS);
+    const useSecureCrossSiteCookies = isProd || env.FRONTEND_URL.startsWith("https://");
     res.cookie(STATE_COOKIE, state, {
       httpOnly: true,
-      sameSite: isProd ? "none" : "lax",
-      secure: isProd,
+      sameSite: useSecureCrossSiteCookies ? "none" : "lax",
+      secure: useSecureCrossSiteCookies,
       maxAge: STATE_MAX_AGE_MS,
       path: "/",
       signed: true,
