@@ -19,7 +19,10 @@
     "db:deploy": "prisma migrate deploy",
     "db:generate": "prisma generate",
     "senders:create": "tsx scripts/createSenders.ts",
-    "load-test": "tsx scripts/loadTest.ts"
+    "load-test": "tsx scripts/loadTest.ts",
+    "clean": "tsx scripts/clean.ts",
+    "clean:yes": "tsx scripts/clean.ts --yes",
+    "clean:full": "tsx scripts/clean.ts --yes --full"
   },
   "dependencies": {
     "@bull-board/api": "9.14.0",
