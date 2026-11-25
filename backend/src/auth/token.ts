@@ -69,7 +69,7 @@ export function verifyToken(token: string | undefined, now: number = Date.now())
 
 export const authCookieOptions: CookieOptions = {
   httpOnly: true,
-  sameSite: "lax",
+  sameSite: isProd ? "none" : "lax",
   secure: isProd,
   maxAge: MAX_AGE_MS,
   path: "/",
@@ -77,7 +77,7 @@ export const authCookieOptions: CookieOptions = {
 
 export const clearAuthCookieOptions: CookieOptions = {
   httpOnly: true,
-  sameSite: "lax",
+  sameSite: isProd ? "none" : "lax",
   secure: isProd,
   path: "/",
 };

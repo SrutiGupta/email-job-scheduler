@@ -172,7 +172,7 @@ export function createAuthRouter(dependencies: AuthDependencies = {}): Router {
     const state = signToken("oauth_google", Date.now(), STATE_MAX_AGE_MS);
     res.cookie(STATE_COOKIE, state, {
       httpOnly: true,
-      sameSite: "lax",
+      sameSite: isProd ? "none" : "lax",
       secure: isProd,
       maxAge: STATE_MAX_AGE_MS,
       path: "/",
